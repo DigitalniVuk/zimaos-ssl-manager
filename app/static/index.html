@@ -770,6 +770,22 @@
               <input type="checkbox" switch role="switch" id="route-sync-zimaos-url" name="sync_zimaos_url" checked>
             </label>
 
+            <label class="switch-row" for="route-zimaos-auth" id="route-zimaos-auth-row">
+              <span class="switch-copy">
+                <strong>Lock behind ZimaOS Login (SSO)</strong>
+                <span class="field-hint">Requires an active ZimaOS panel login; logged-out visitors are redirected to your main ZimaOS login screen.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-zimaos-auth" name="require_zimaos_auth">
+            </label>
+
+            <label class="switch-row" for="route-zimaos-admin-only" id="route-zimaos-admin-row" hidden>
+              <span class="switch-copy">
+                <strong>ZimaOS Administrators Only</strong>
+                <span class="field-hint">Restrict access to ZimaOS admin accounts (<code class="mono">role: admin</code>) and block standard sub-users with HTTP 403.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-zimaos-admin-only" name="zimaos_admin_only" checked>
+            </label>
+
             <label class="switch-row" for="route-auth-enabled">
               <span class="switch-copy">
                 <strong>HTTP Basic Auth Password</strong>

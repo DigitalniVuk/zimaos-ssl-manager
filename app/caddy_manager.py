@@ -17,6 +17,7 @@ from app.config import (
     ProxyRoute,
     atomic_write_text,
     compute_fqdn,
+    get_app_port,
     get_caddy_admin_url,
     get_caddy_bin,
     get_certs_dir,
@@ -44,6 +45,213 @@ def _parse_admin_listen(admin_url: str) -> str:
         return parsed.netloc
     cleaned = admin_url.replace("http://", "").replace("https://", "").split("/", 1)[0]
     return cleaned or "127.0.0.1:2019"
+
+
+def _build_zimaos_forward_auth_handler(
+    auth_dial: str, *, admin_only: bool = True
+) -> dict[str, Any]:
+    """Build Caddy v2 JSON forward_auth handler backed by SSL Manager's ZimaOS verifier."""
+    verify_uri = (
+        "/api/zimaos-auth/verify?admin_only=true"
+        if admin_only
+        else "/api/zimaos-auth/verify?admin_only=false"
+    )
+    return {
+        "handler": "reverse_proxy",
+        "upstreams": [{"dial": auth_dial}],
+        "rewrite": {
+            "method": "GET",
+            "uri": verify_uri,
+        },
+        "headers": {
+            "request": {
+                "set": {
+                    "X-Forwarded-Method": ["{http.request.method}"],
+                    "X-Forwarded-Uri": ["{http.request.uri}"],
+                    "X-Forwarded-Proto": ["{http.request.scheme}"],
+                    "X-Forwarded-Host": ["{http.request.hostport}"],
+                }
+            }
+        },
+        "handle_response": [
+            {
+                "match": {"status_code": [2]},
+                "routes": [
+                    {
+                        "handle": [
+                            {
+                                "handler": "headers",
+                                "request": {
+                                    "delete": ["X-Zimaos-User", "X-Zimaos-Role"]
+                                },
+                            }
+                        ]
+                    },
+                    {
+                        "match": [
+                            {
+                                "not": [
+                                    {
+                                        "vars": {
+                                            "{http.reverse_proxy.header.X-Zimaos-User}": [
+                                                ""
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        ],
+                        "handle": [
+                            {
+                                "handler": "headers",
+                                "request": {
+                                    "set": {
+                                        "X-Zimaos-User": [
+                                            "{http.reverse_proxy.header.X-Zimaos-User}"
+                                        ]
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "match": [
+                            {
+                                "not": [
+                                    {
+                                        "vars": {
+                                            "{http.reverse_proxy.header.X-Zimaos-Role}": [
+                                                ""
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        ],
+                        "handle": [
+                            {
+                                "handler": "headers",
+                                "request": {
+                                    "set": {
+                                        "X-Zimaos-Role": [
+                                            "{http.reverse_proxy.header.X-Zimaos-Role}"
+                                        ]
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "match": [
+                            {
+                                "not": [
+                                    {
+                                        "vars": {
+                                            "{http.reverse_proxy.header.X-Zimaos-Set-Cookie}": [
+                                                ""
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        ],
+                        "handle": [
+                            {
+                                "handler": "headers",
+                                "response": {
+                                    "add": {
+                                        "Set-Cookie": [
+                                            "{http.reverse_proxy.header.X-Zimaos-Set-Cookie}"
+                                        ]
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "match": [
+                            {
+                                "not": [
+                                    {
+                                        "vars": {
+                                            "{http.reverse_proxy.header.X-Zimaos-Set-Cookie-Refresh}": [
+                                                ""
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        ],
+                        "handle": [
+                            {
+                                "handler": "headers",
+                                "response": {
+                                    "add": {
+                                        "Set-Cookie": [
+                                            "{http.reverse_proxy.header.X-Zimaos-Set-Cookie-Refresh}"
+                                        ]
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _build_zimaos_sso_apex_routes(domain: str, auth_dial: str) -> list[dict[str, Any]]:
+    """Build Caddy apex-domain routes that bridge ZimaOS login/refresh and /_zimaos_sso/*."""
+    fwd_headers = {
+        "request": {
+            "set": {
+                "X-Forwarded-Proto": ["{http.request.scheme}"],
+                "X-Forwarded-Host": ["{http.request.hostport}"],
+            }
+        }
+    }
+    return [
+        {
+            "match": [{"host": [domain], "path": ["/_zimaos_sso/*"]}],
+            "handle": [
+                {
+                    "handler": "reverse_proxy",
+                    "upstreams": [{"dial": auth_dial}],
+                    "headers": fwd_headers,
+                }
+            ],
+            "terminal": True,
+        },
+        {
+            "match": [
+                {"host": [domain], "method": ["POST"], "path": ["/v1/users/login"]}
+            ],
+            "handle": [
+                {
+                    "handler": "reverse_proxy",
+                    "upstreams": [{"dial": auth_dial}],
+                    "rewrite": {"uri": "/api/zimaos-auth/proxy/login"},
+                    "headers": fwd_headers,
+                }
+            ],
+            "terminal": True,
+        },
+        {
+            "match": [
+                {"host": [domain], "method": ["POST"], "path": ["/v1/users/refresh"]}
+            ],
+            "handle": [
+                {
+                    "handler": "reverse_proxy",
+                    "upstreams": [{"dial": auth_dial}],
+                    "rewrite": {"uri": "/api/zimaos-auth/proxy/refresh"},
+                    "headers": fwd_headers,
+                }
+            ],
+            "terminal": True,
+        },
+    ]
 
 
 def _build_route_entry(route: ProxyRoute, cfg: AppConfig) -> dict[str, Any]:
@@ -102,6 +310,14 @@ def _build_route_entry(route: ProxyRoute, cfg: AppConfig) -> dict[str, Any]:
                     }
                 },
             }
+        )
+
+    if route.require_zimaos_auth and route.subdomain.strip():
+        auth_dial = f"127.0.0.1:{get_app_port()}"
+        allowed_handlers.append(
+            _build_zimaos_forward_auth_handler(
+                auth_dial, admin_only=route.zimaos_admin_only
+            )
         )
 
     allowed_handlers.append(reverse_proxy)
@@ -274,6 +490,13 @@ def build_caddy_config(
     }
 
     https_routes: list[dict[str, Any]] = []
+    any_zimaos_auth = any(
+        r.enabled and r.require_zimaos_auth and r.subdomain.strip() for r in cfg.routes
+    )
+    if any_zimaos_auth and clean_domain:
+        auth_dial = f"127.0.0.1:{get_app_port()}"
+        https_routes.extend(_build_zimaos_sso_apex_routes(clean_domain, auth_dial))
+
     for route in cfg.routes:
         if not route.enabled or not route.target.strip():
             continue

@@ -938,6 +938,14 @@
           ? '<span class="badge badge-info" title="Restricted to LAN & private VPN IPs">LAN Only</span>'
           : '<span class="badge badge-ok" title="Accessible from any IP">Public</span>';
 
+        const zimaosSsoBadge = route.require_zimaos_auth
+          ? `<span class="badge badge-violet" title="${
+              route.zimaos_admin_only !== false
+                ? 'Locked behind ZimaOS Admin Login (SSO)'
+                : 'Locked behind ZimaOS Login (SSO)'
+            }">🛡️ ${route.zimaos_admin_only !== false ? 'ZimaOS Admin' : 'ZimaOS Login'}</span>`
+          : '';
+
         const authBadge = route.basic_auth_enabled
           ? `<span class="badge badge-violet" title="HTTP Basic Auth (${escapeHtml(route.basic_auth_user || 'protected')})">🔒 Password</span>`
           : '';
@@ -969,7 +977,7 @@
             </td>
             <td data-label="Upstream" class="mono">${escapeHtml(route.target_scheme || 'http')}://${escapeHtml(route.target)}</td>
             <td data-label="Access & Security">
-              <div class="route-badges">${accessBadge}${authBadge}${wsBadge}${zimaUrlBadge}</div>
+              <div class="route-badges">${accessBadge}${zimaosSsoBadge}${authBadge}${wsBadge}${zimaUrlBadge}</div>
             </td>
             <td data-label="Enabled">
               <input
@@ -1354,6 +1362,18 @@
     $('route-auth-fields').hidden = !enabled;
   }
 
+  function updateRouteZimaosAuthVisibility() {
+    const sub = ($('route-subdomain').value || '').trim();
+    const appId = ($('route-app-id').value || '').trim();
+    const isApexDashboard = !sub || appId === 'zimaos-dashboard';
+    $('route-zimaos-auth-row').hidden = isApexDashboard;
+    if (isApexDashboard) {
+      $('route-zimaos-auth').checked = false;
+    }
+    const ssoEnabled = !isApexDashboard && $('route-zimaos-auth').checked;
+    $('route-zimaos-admin-row').hidden = !ssoEnabled;
+  }
+
   function setRouteDialogError(message) {
     const box = $('route-dialog-error');
     if (!message) {
@@ -1394,6 +1414,9 @@
     $('route-sync-zimaos-url').checked =
       data && data.sync_zimaos_url !== undefined ? Boolean(data.sync_zimaos_url) : true;
     $('btn-restore-route-url').hidden = !(isEdit && isDockerApp && data && data.zimaos_url_synced);
+    $('route-zimaos-auth').checked = Boolean(data && data.require_zimaos_auth);
+    $('route-zimaos-admin-only').checked =
+      data && data.zimaos_admin_only !== undefined ? Boolean(data.zimaos_admin_only) : true;
     $('route-auth-enabled').checked = Boolean(data && data.basic_auth_enabled);
     $('route-auth-user').value = data && data.basic_auth_user ? data.basic_auth_user : '';
     $('route-auth-password').value = '';
@@ -1408,6 +1431,7 @@
       ? 'Leave blank to keep existing password'
       : 'Enter password';
 
+    updateRouteZimaosAuthVisibility();
     updateRouteAuthVisibility();
     updateRoutePreview();
     dialog.showModal();
@@ -1492,6 +1516,8 @@
       lan_only: lanOnly,
       websocket,
       sync_zimaos_url: $('route-sync-zimaos-url').checked,
+      require_zimaos_auth: Boolean(subdomain) && $('route-zimaos-auth').checked,
+      zimaos_admin_only: $('route-zimaos-admin-only').checked,
       basic_auth_enabled: authEnabled,
       basic_auth_user: authUser,
       app_id: appId,
@@ -1846,9 +1872,13 @@
     });
 
     $('route-form').addEventListener('submit', handleRouteFormSubmit);
-    $('route-subdomain').addEventListener('input', updateRoutePreview);
+    $('route-subdomain').addEventListener('input', () => {
+      updateRoutePreview();
+      updateRouteZimaosAuthVisibility();
+    });
     $('route-scheme').addEventListener('change', updateRoutePreview);
     $('route-target').addEventListener('input', updateRoutePreview);
+    $('route-zimaos-auth').addEventListener('change', updateRouteZimaosAuthVisibility);
     $('route-auth-enabled').addEventListener('change', updateRouteAuthVisibility);
     wirePasswordToggle('btn-toggle-route-pw', 'route-auth-password', 'route password');
 

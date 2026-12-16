@@ -596,6 +596,13 @@ class SSLManager:
                 "Basic authentication requires both a username and a password."
             )
 
+        require_zimaos_auth = bool(payload.get("require_zimaos_auth", False))
+        zimaos_admin_only = bool(payload.get("zimaos_admin_only", True))
+        if require_zimaos_auth and not subdomain:
+            raise ValueError(
+                "Cannot enable ZimaOS Login Lock on the apex ZimaOS Dashboard route itself."
+            )
+
         route = ProxyRoute(
             id=route_id,
             name=name,
@@ -608,6 +615,8 @@ class SSLManager:
             basic_auth_enabled=basic_auth_enabled,
             basic_auth_user=basic_auth_user,
             basic_auth_hash=basic_auth_hash,
+            require_zimaos_auth=require_zimaos_auth,
+            zimaos_admin_only=zimaos_admin_only,
             app_id=payload.get("app_id"),
             sync_zimaos_url=bool(payload.get("sync_zimaos_url", True)),
         )
@@ -707,6 +716,21 @@ class SSLManager:
                 "Basic authentication requires both a username and a password."
             )
 
+        require_zimaos_auth = (
+            bool(payload["require_zimaos_auth"])
+            if payload.get("require_zimaos_auth") is not None
+            else current.require_zimaos_auth
+        )
+        zimaos_admin_only = (
+            bool(payload["zimaos_admin_only"])
+            if payload.get("zimaos_admin_only") is not None
+            else current.zimaos_admin_only
+        )
+        if require_zimaos_auth and not subdomain:
+            raise ValueError(
+                "Cannot enable ZimaOS Login Lock on the apex ZimaOS Dashboard route itself."
+            )
+
         updated = ProxyRoute(
             id=current.id,
             name=name,
@@ -731,6 +755,8 @@ class SSLManager:
             basic_auth_enabled=basic_auth_enabled,
             basic_auth_user=basic_auth_user,
             basic_auth_hash=basic_auth_hash,
+            require_zimaos_auth=require_zimaos_auth,
+            zimaos_admin_only=zimaos_admin_only,
             app_id=(
                 payload["app_id"]
                 if "app_id" in payload

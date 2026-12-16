@@ -18,6 +18,7 @@ from app.manager import (
     SSLManager,
 )
 from app.version import APP_VERSION, GIT_SHA
+from app.zimaos_auth import ZimaosAuthVerifier, build_zimaos_auth_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -76,6 +77,8 @@ class RouteCreatePayload(BaseModel):
     basic_auth_enabled: bool = False
     basic_auth_user: str = ""
     basic_auth_password: str | None = None
+    require_zimaos_auth: bool = False
+    zimaos_admin_only: bool = True
     app_id: str | None = None
     sync_zimaos_url: bool = True
 
@@ -92,6 +95,8 @@ class RouteUpdatePayload(BaseModel):
     basic_auth_user: str | None = None
     basic_auth_password: str | None = None
     clear_password: bool | None = None
+    require_zimaos_auth: bool | None = None
+    zimaos_admin_only: bool | None = None
     app_id: str | None = None
     sync_zimaos_url: bool | None = None
 
@@ -116,7 +121,12 @@ def create_app(
         version=APP_VERSION,
         lifespan=lifespan,
     )
+    zimaos_auth_verifier = ZimaosAuthVerifier()
     application.state.manager = manager
+    application.state.zimaos_auth_verifier = zimaos_auth_verifier
+    application.include_router(
+        build_zimaos_auth_router(manager, zimaos_auth_verifier)
+    )
 
     application.mount(
         "/static",

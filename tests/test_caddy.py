@@ -274,3 +274,87 @@ async def test_caddy_manager_writes_caddy_json_when_unmanaged(
     assert status["running"] is False
     assert status["proxy_enabled"] is True
     assert status["route_count"] == 1
+
+
+def test_build_caddy_config_zimaos_sso_forward_auth_and_apex_bridge(
+    isolated_env: dict[str, Any],
+    cert_factory: Callable[..., tuple[bytes, bytes]],
+) -> None:
+    """Verify ZimaOS SSO apex bridge routes and per-route forward_auth JSON."""
+    _seed_live_cert(isolated_env["certs_dir"], cert_factory)
+    cfg = AppConfig(
+        acme=AcmeConfig(domain="peric-net.duckdns.org"),
+        proxy=ProxyConfig(enabled=True, hsts_enabled=True),
+        routes=[
+            ProxyRoute(
+                id="zimaos",
+                name="ZimaOS Dashboard",
+                subdomain="",
+                target="127.0.0.1:81",
+                enabled=True,
+                require_zimaos_auth=True,  # Must be ignored for apex defense-in-depth
+            ),
+            ProxyRoute(
+                id="watchdog",
+                name="Telegram Watchdog",
+                subdomain="watchdog",
+                target="127.0.0.1:8765",
+                enabled=True,
+                require_zimaos_auth=True,
+                zimaos_admin_only=True,
+            ),
+            ProxyRoute(
+                id="ssl",
+                name="SSL Manager",
+                subdomain="ssl",
+                target="127.0.0.1:8780",
+                enabled=True,
+                lan_only=True,
+                require_zimaos_auth=True,
+                zimaos_admin_only=False,
+            ),
+        ],
+    )
+
+    caddy_cfg = build_caddy_config(cfg, certs_dir=isolated_env["certs_dir"])
+    https_routes = caddy_cfg["apps"]["http"]["servers"]["https_proxy"]["routes"]
+
+    # First 3 routes must be the apex SSO bridge endpoints
+    sso_paths = [r["match"][0].get("path") for r in https_routes[:3]]
+    assert sso_paths == [["/_zimaos_sso/*"], ["/v1/users/login"], ["/v1/users/refresh"]]
+    assert https_routes[1]["handle"][0]["rewrite"]["uri"] == "/api/zimaos-auth/proxy/login"
+    assert https_routes[2]["handle"][0]["rewrite"]["uri"] == "/api/zimaos-auth/proxy/refresh"
+    assert (
+        https_routes[0]["handle"][0]["headers"]["request"]["set"]["X-Forwarded-Host"]
+        == ["{http.request.hostport}"]
+    )
+
+    # Apex dashboard route itself must NOT get forward_auth (no redirect loop)
+    apex_route = https_routes[3]
+    assert apex_route["match"] == [{"host": ["peric-net.duckdns.org"]}]
+    assert len([h for h in apex_route["handle"] if h.get("handler") == "reverse_proxy"]) == 1
+
+    # Watchdog route gets forward_auth (admin_only=true) before upstream reverse_proxy
+    wd_route = _find_route_for_host(caddy_cfg, "watchdog.peric-net.duckdns.org")
+    assert wd_route is not None
+    wd_rps = [h for h in wd_route["handle"] if h.get("handler") == "reverse_proxy"]
+    assert len(wd_rps) == 2
+    fwd_auth, upstream_rp = wd_rps
+    assert fwd_auth["upstreams"] == [{"dial": "127.0.0.1:8780"}]
+    assert fwd_auth["rewrite"] == {
+        "method": "GET",
+        "uri": "/api/zimaos-auth/verify?admin_only=true",
+    }
+    assert fwd_auth["headers"]["request"]["set"]["X-Forwarded-Host"] == [
+        "{http.request.hostport}"
+    ]
+    assert upstream_rp["upstreams"] == [{"dial": "127.0.0.1:8765"}]
+
+    # SSL Manager route (lan_only=True) gets forward_auth (admin_only=false) inside allow branch
+    ssl_route = _find_route_for_host(caddy_cfg, "ssl.peric-net.duckdns.org")
+    assert ssl_route is not None
+    allow_handlers = ssl_route["handle"][0]["routes"][1]["handle"]
+    ssl_rps = [h for h in allow_handlers if h.get("handler") == "reverse_proxy"]
+    assert len(ssl_rps) == 2
+    assert ssl_rps[0]["rewrite"]["uri"] == "/api/zimaos-auth/verify?admin_only=false"
+    assert ssl_rps[1]["upstreams"] == [{"dial": "127.0.0.1:8780"}]

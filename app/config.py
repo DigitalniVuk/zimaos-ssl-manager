@@ -321,6 +321,8 @@ class ProxyRoute(BaseModel):
     basic_auth_enabled: bool = False
     basic_auth_user: str = ""
     basic_auth_hash: str = ""
+    require_zimaos_auth: bool = False
+    zimaos_admin_only: bool = True
     app_id: str | None = None
     sync_zimaos_url: bool = True
 
@@ -393,6 +395,8 @@ def route_to_public_dict(
         "basic_auth_enabled": route.basic_auth_enabled,
         "basic_auth_user": route.basic_auth_user,
         "has_password": bool(route.basic_auth_hash),
+        "require_zimaos_auth": route.require_zimaos_auth,
+        "zimaos_admin_only": route.zimaos_admin_only,
         "app_id": route.app_id,
         "sync_zimaos_url": route.sync_zimaos_url,
     }
