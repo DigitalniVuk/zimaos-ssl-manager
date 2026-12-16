@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch ZimaOS SSL Manager certificate reload trigger
+Documentation=https://github.com/DigitalniVuk/zimaos-ssl-manager
+
+[Path]
+PathChanged=/DATA/AppData/ssl-manager/certs/.reload-trigger
+MakeDirectory=no
+Unit=zimaos-ssl-reload.service
+
+[Install]
+WantedBy=multi-user.target

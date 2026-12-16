@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ZimaOS SSL Manager</title>
+  <meta name="description" content="Let's Encrypt Wildcard SSL, ZimaOS System Sync, and HTTPS Reverse Proxy Manager">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem('ssl-manager-color-scheme');
+      if (saved === 'light' || saved === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+    if (!('switch' in HTMLInputElement.prototype)) {
+      document.documentElement.classList.add('custom-switches');
+    }
+  </script>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="/static/icon.svg" alt="" width="38" height="38" class="brand-icon">
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1 class="brand-title">ZimaOS SSL Manager</h1>
+            <span class="badge badge-neutral mono" id="header-version" title="Application version">v—</span>
+          </div>
+          <div class="brand-meta">
+            <span class="domain-chip mono" id="header-domain">Not configured</span>
+            <span class="status-pill" id="header-https-pill" data-state="neutral">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="header-https-text">Checking…</span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="refresh-meta" id="last-updated" aria-live="off"></span>
+        <button type="button" class="btn btn-ghost btn-icon-label" id="btn-refresh" title="Refresh status">
+          <svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/>
+            <path d="M21 3v5h-5"/>
+          </svg>
+          <span>Refresh</span>
+        </button>
+
+        <button type="button" class="btn btn-ghost btn-icon-only theme-toggle" id="btn-theme-toggle" title="Toggle light/dark theme">
+          <span class="theme-option-to-light">
+            <svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <span class="visually-hidden">Switch to light theme</span>
+          </span>
+          <span class="theme-option-to-dark">
+            <svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
+            <span class="visually-hidden">Switch to dark theme</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container">
+    <!-- Busy Banner (shown during lego DNS-01 issuance/renewal) -->
+    <div id="busy-banner" class="banner banner-info" role="status" aria-live="polite" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <div class="banner-body">
+        <strong id="busy-banner-title">ACME certificate operation in progress…</strong>
+        <p id="busy-banner-desc">Waiting for DNS-01 challenge propagation and Let's Encrypt validation (typically 30–60 seconds).</p>
+      </div>
+      <span class="mono badge badge-info" id="busy-timer">0s</span>
+    </div>
+
+    <!-- First-Time Setup Prompt -->
+    <div id="setup-banner" class="banner banner-warning" role="status" hidden>
+      <svg class="icon banner-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/>
+      </svg>
+      <div class="banner-body">
+        <strong>ACME credentials needed before issuing certificates</strong>
+        <p>Configure your domain, email, and DNS API token in ACME &amp; Proxy Settings to obtain a browser-trusted wildcard Let's Encrypt certificate.</p>
+      </div>
+      <button type="button" class="btn btn-sm btn-warning" id="btn-go-settings">Open Settings</button>
+    </div>
+
+    <!-- Connection / API Error Banner -->
+    <div id="api-error-banner" class="banner banner-danger" role="alert" hidden>
+      <svg class="icon banner-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"/>
+        <path d="m15 9-6 6M9 9l6 6"/>
+      </svg>
+      <div class="banner-body">
+        <strong>Unable to reach SSL Manager API</strong>
+        <p id="api-error-text">Retrying automatically…</p>
+      </div>
+      <button type="button" class="btn btn-sm btn-secondary" id="btn-retry-api">Retry</button>
+    </div>
+
+    <!-- 4 KPI Overview Cards -->
+    <section class="kpi-grid" aria-label="SSL and Proxy Status Overview">
+      <article class="card kpi-card" id="kpi-cert">
+        <header class="kpi-header">
+          <h2 class="kpi-label">Active Certificate</h2>
+          <span class="badge badge-neutral" id="kpi-cert-badge">Loading…</span>
+        </header>
+        <div class="kpi-body">
+          <div class="kpi-value mono" id="kpi-cert-value">—</div>
+          <p class="kpi-sub" id="kpi-cert-sub">Checking certificate store…</p>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-fill" id="kpi-cert-bar" style="width: 0%"></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="card kpi-card" id="kpi-zimaos">
+        <header class="kpi-header">
+          <h2 class="kpi-label">ZimaOS System SSL</h2>
+          <span class="badge badge-neutral" id="kpi-zimaos-badge">Loading…</span>
+        </header>
+        <div class="kpi-body">
+          <div class="kpi-value" id="kpi-zimaos-value">—</div>
+          <p class="kpi-sub" id="kpi-zimaos-sub">/var/lib/casaos/ssl</p>
+        </div>
+        <footer class="kpi-footer">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-kpi-sync">
+            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+              <path d="M16 16h5v5"/>
+            </svg>
+            <span>Sync Now</span>
+          </button>
+        </footer>
+      </article>
+
+      <article class="card kpi-card" id="kpi-proxy">
+        <header class="kpi-header">
+          <h2 class="kpi-label">HTTPS Reverse Proxy</h2>
+          <span class="badge badge-neutral" id="kpi-proxy-badge">Loading…</span>
+        </header>
+        <div class="kpi-body">
+          <div class="kpi-value mono" id="kpi-proxy-value">—</div>
+          <p class="kpi-sub" id="kpi-proxy-sub">Caddy v2 • :80 → :443</p>
+        </div>
+        <footer class="kpi-footer">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-kpi-reload">
+            <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/>
+              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/>
+              <path d="M8 16H3v5"/>
+            </svg>
+            <span>Reload Proxy</span>
+          </button>
+        </footer>
+      </article>
+
+      <article class="card kpi-card" id="kpi-renew">
+        <header class="kpi-header">
+          <h2 class="kpi-label">Auto-Renewal</h2>
+          <span class="badge badge-neutral" id="kpi-renew-badge">Loading…</span>
+        </header>
+        <div class="kpi-body">
+          <div class="kpi-value mono" id="kpi-renew-value">—</div>
+          <p class="kpi-sub" id="kpi-renew-sub">Provider: —</p>
+          <p class="kpi-micro mono" id="kpi-renew-next"></p>
+        </div>
+      </article>
+    </section>
+
+    <!-- Primary Tabbed Workspace -->
+    <section class="tabs-shell" aria-label="SSL Manager Controls">
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="SSL Manager Sections">
+        <button type="button" role="tab" id="tab-overview" aria-selected="true" focusgroupstart tabindex="0" data-tab="overview">
+          <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span>Overview &amp; Certificates</span>
+        </button>
+        <button type="button" role="tab" id="tab-routes" aria-selected="false" tabindex="-1" data-tab="routes">
+          <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/>
+          </svg>
+          <span>Apps &amp; HTTPS Routes</span>
+          <span class="tab-pill mono" id="tab-routes-count">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-settings" aria-selected="false" tabindex="-1" data-tab="settings">
+          <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/>
+          </svg>
+          <span>ACME &amp; Proxy Settings</span>
+        </button>
+        <button type="button" role="tab" id="tab-logs" aria-selected="false" tabindex="-1" data-tab="logs">
+          <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/>
+            <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>
+          </svg>
+          <span>Activity Logs</span>
+          <span class="tab-pill mono" id="tab-logs-count">0</span>
+        </button>
+      </div>
+
+      <!-- TAB 1: OVERVIEW & CERTIFICATES -->
+      <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+        <div class="panel-inner">
+          <!-- Action Bar -->
+          <article class="card action-bar-card">
+            <div class="action-bar-info">
+              <div class="action-bar-title-row">
+                <h2>Certificate Operations</h2>
+                <span class="badge" id="acme-env-badge">Production</span>
+              </div>
+              <p class="muted" id="acme-env-hint">Issues a browser-trusted Let's Encrypt wildcard certificate, syncs ZimaOS SSL, and reloads Caddy HTTPS.</p>
+            </div>
+            <div class="action-bar-buttons">
+              <button type="button" class="btn btn-primary" id="btn-issue-cert">
+                <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+                <span>Issue / Obtain Certificate</span>
+              </button>
+              <button type="button" class="btn btn-secondary" id="btn-renew-cert">
+                <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+                  <path d="M21 3v5h-5"/>
+                </svg>
+                <span>Force Renew</span>
+              </button>
+              <button type="button" class="btn btn-secondary" id="btn-sync-cert">
+                <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
+                  <path d="m9 12 2 2 4-4"/>
+                </svg>
+                <span>Sync to ZimaOS</span>
+              </button>
+            </div>
+          </article>
+
+          <div class="overview-grid">
+            <!-- Active Certificate Details -->
+            <article class="card detail-card">
+              <header class="card-header">
+                <div>
+                  <h3>Active TLS Certificate</h3>
+                  <p class="card-subtitle">Managed Let's Encrypt certificate served by Caddy</p>
+                </div>
+                <span class="badge badge-neutral" id="cert-detail-status">—</span>
+              </header>
+
+              <div id="cert-empty-state" class="empty-state" hidden>
+                <div class="empty-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
+                    <path d="M12 8v4M12 16h.01"/>
+                  </svg>
+                </div>
+                <h4>No Let's Encrypt certificate issued yet</h4>
+                <p>Verify your domain and DNS API token in Settings, then click <strong>Issue / Obtain Certificate</strong> to mint your wildcard certificate.</p>
+              </div>
+
+              <dl class="cert-dl" id="cert-details-dl" hidden>
+                <div class="cert-row">
+                  <dt>Subject</dt>
+                  <dd class="mono" id="cert-subject">—</dd>
+                </div>
+                <div class="cert-row">
+                  <dt>Issuer</dt>
+                  <dd id="cert-issuer">—</dd>
+                </div>
+                <div class="cert-row cert-row-full">
+                  <dt>Covered Domains (SANs)</dt>
+                  <dd>
+                    <div class="chip-list" id="cert-sans"></div>
+                  </dd>
+                </div>
+                <div class="cert-row">
+                  <dt>Valid From</dt>
+                  <dd class="mono" id="cert-not-before">—</dd>
+                </div>
+                <div class="cert-row">
+                  <dt>Valid Until</dt>
+                  <dd class="mono" id="cert-not-after">—</dd>
+                </div>
+                <div class="cert-row">
+                  <dt>Days Remaining</dt>
+                  <dd id="cert-days-left">—</dd>
+                </div>
+                <div class="cert-row">
+                  <dt>Certificate Class</dt>
+                  <dd id="cert-class">—</dd>
+                </div>
+                <div class="cert-row cert-row-full">
+                  <dt>SHA-256 Fingerprint</dt>
+                  <dd class="fingerprint-cell">
+                    <code class="mono fingerprint-code" id="cert-fingerprint">—</code>
+                    <button type="button" class="btn btn-xs btn-ghost copy-btn" id="btn-copy-fingerprint" data-copy-target="cert-fingerprint" title="Copy SHA-256 fingerprint">Copy</button>
+                  </dd>
+                </div>
+              </dl>
+            </article>
+
+            <!-- System-Wide Cert Paths & ZimaOS Sync -->
+            <div class="side-stack">
+              <article class="card detail-card">
+                <header class="card-header">
+                  <div>
+                    <h3>ZimaOS Host Certificate</h3>
+                    <p class="card-subtitle">Status of <code class="mono">/var/lib/casaos/ssl</code></p>
+                  </div>
+                  <span class="badge badge-neutral" id="zimaos-cert-status">—</span>
+                </header>
+                <div id="zimaos-cert-content" class="zimaos-cert-summary">
+                  <p class="muted">Inspecting ZimaOS system SSL certificate…</p>
+                </div>
+              </article>
+
+              <article class="card detail-card">
+                <header class="card-header">
+                  <div>
+                    <h3>System-Wide Certificate Paths</h3>
+                    <p class="card-subtitle">Mount these read-only host paths in any other Docker app</p>
+                  </div>
+                </header>
+
+                <div class="paths-list" id="cert-paths-list">
+                  <div class="path-item">
+                    <div class="path-label">Shared Fullchain (Host Docker Mount)</div>
+                    <div class="path-value-row">
+                      <code class="mono path-code" id="path-live-fullchain">—</code>
+                      <button type="button" class="btn btn-xs btn-secondary copy-btn" data-copy-target="path-live-fullchain">Copy</button>
+                    </div>
+                  </div>
+                  <div class="path-item">
+                    <div class="path-label">Shared Private Key (Host Docker Mount)</div>
+                    <div class="path-value-row">
+                      <code class="mono path-code" id="path-live-privkey">—</code>
+                      <button type="button" class="btn btn-xs btn-secondary copy-btn" data-copy-target="path-live-privkey">Copy</button>
+                    </div>
+                  </div>
+                  <div class="path-item">
+                    <div class="path-label">ZimaOS Gateway Fullchain</div>
+                    <div class="path-value-row">
+                      <code class="mono path-code" id="path-zimaos-fullchain">—</code>
+                      <button type="button" class="btn btn-xs btn-secondary copy-btn" data-copy-target="path-zimaos-fullchain">Copy</button>
+                    </div>
+                  </div>
+                  <div class="path-item">
+                    <div class="path-label">ZimaOS Gateway Private Key</div>
+                    <div class="path-value-row">
+                      <code class="mono path-code" id="path-zimaos-privkey">—</code>
+                      <button type="button" class="btn btn-xs btn-secondary copy-btn" data-copy-target="path-zimaos-privkey">Copy</button>
+                    </div>
+                  </div>
+                </div>
+                <p class="hint-note">Tip: Mount <code class="mono">/DATA/AppData/ssl-manager/certs/live:/certs:ro</code> in any container to reuse your auto-renewed Let's Encrypt certificate.</p>
+              </article>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: APPS & HTTPS ROUTES -->
+      <div role="tabpanel" id="panel-routes" aria-labelledby="tab-routes" hidden="until-found">
+        <div class="panel-inner">
+          <!-- Discovered Apps -->
+          <section class="section-block" aria-labelledby="discovered-apps-heading">
+            <div class="section-header">
+              <div>
+                <h2 id="discovered-apps-heading">1-Click Discovered ZimaOS Apps</h2>
+                <p class="muted">Detected from ZimaOS apps and live Docker containers. Enable HTTPS with a single click.</p>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-discover-apps">
+                <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/>
+                  <path d="M21 3v5h-5"/>
+                </svg>
+                <span>Rescan Apps</span>
+              </button>
+            </div>
+            <div class="apps-grid" id="discovered-apps-grid">
+              <div class="empty-inline muted">Scanning ZimaOS apps…</div>
+            </div>
+          </section>
+
+          <!-- Configured Routes -->
+          <section class="section-block" aria-labelledby="routes-table-heading">
+            <div class="section-header">
+              <div>
+                <h2 id="routes-table-heading">Configured HTTPS Routes</h2>
+                <p class="muted">Each enabled route is served over wildcard TLS by Caddy and hot-reloaded with zero downtime.</p>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-add-route">
+                <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14"/>
+                </svg>
+                <span>Add Custom Route</span>
+              </button>
+            </div>
+
+            <article class="card table-card">
+              <div tabindex="0" role="region" aria-labelledby="routes-table-heading" class="table-wrapper">
+                <table class="data-table routes-table">
+                  <caption class="visually-hidden">Configured Caddy HTTPS Reverse Proxy Routes</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Service</th>
+                      <th scope="col">HTTPS URL</th>
+                      <th scope="col">Upstream</th>
+                      <th scope="col">Access &amp; Security</th>
+                      <th scope="col">Enabled</th>
+                      <th scope="col" class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="routes-tbody">
+                    <tr>
+                      <td colspan="6" class="empty-cell muted">Loading routes…</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </section>
+        </div>
+      </div>
+
+      <!-- TAB 3: ACME & PROXY SETTINGS -->
+      <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden="until-found">
+        <div class="panel-inner">
+          <form id="settings-form" aria-labelledby="settings-heading" novalidate>
+            <div class="section-header">
+              <div>
+                <h2 id="settings-heading">ACME, Proxy &amp; ZimaOS Sync Settings</h2>
+                <p class="muted">Configure Let's Encrypt DNS-01 issuance, built-in Caddy proxy ports, and host certificate sync.</p>
+              </div>
+              <span class="badge badge-warning" id="unsaved-badge" hidden>Unsaved changes</span>
+            </div>
+
+            <div class="settings-grid">
+              <!-- ACME Fieldset -->
+              <fieldset class="card form-card">
+                <legend class="card-legend">ACME / Let's Encrypt</legend>
+                <p class="card-subtitle">Automated wildcard TLS certificates via <code class="mono">lego</code></p>
+
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="cfg-provider">Challenge Provider</label>
+                    <select id="cfg-provider" name="provider">
+                      <option value="duckdns">DuckDNS (DNS-01 — Wildcard Ready)</option>
+                      <option value="cloudflare">Cloudflare (DNS-01 — Wildcard Ready)</option>
+                      <option value="http01">HTTP-01 (Single Domain Only)</option>
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label for="cfg-domain">Base Domain <span class="req" aria-hidden="true">*</span></label>
+                    <input type="text" id="cfg-domain" name="domain" required placeholder="peric-net.duckdns.org" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="cfg-domain-hint">
+                    <span class="field-hint" id="cfg-domain-hint">Root domain used for apex and subdomain routes.</span>
+                  </div>
+
+                  <div class="field">
+                    <label for="cfg-email">ACME Account Email</label>
+                    <input type="email" id="cfg-email" name="email" placeholder="admin@example.com" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="cfg-email-hint">
+                    <span class="field-hint" id="cfg-email-hint">Used by Let's Encrypt for expiry notices and account recovery.</span>
+                  </div>
+
+                  <div class="field" id="cfg-token-field">
+                    <div class="label-row">
+                      <label for="cfg-dns-token" id="cfg-token-label">DNS API Token</label>
+                      <span class="badge badge-neutral mono" id="cfg-token-status">Not set</span>
+                    </div>
+                    <div class="password-input-group">
+                      <input type="password" id="cfg-dns-token" name="dns_token" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Enter new token to set or replace" aria-describedby="cfg-token-hint">
+                      <button type="button" class="btn btn-ghost btn-icon-only" id="btn-toggle-token" aria-pressed="false" aria-label="Show DNS token">
+                        <svg class="icon icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                          <circle cx="12" cy="12" r="3"/>
+                        </svg>
+                        <svg class="icon icon-eye-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+                          <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+                          <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+                          <line x1="2" x2="22" y1="2" y2="22"/>
+                        </svg>
+                      </button>
+                      <button type="button" class="btn btn-sm btn-danger-ghost" id="btn-clear-token" hidden>Clear</button>
+                    </div>
+                    <span class="field-hint" id="cfg-token-hint">Leave blank to keep the existing stored token. Never exposed in API responses or logs.</span>
+                  </div>
+                </div>
+
+                <div class="switch-list">
+                  <label class="switch-row" for="cfg-wildcard">
+                    <span class="switch-copy">
+                      <strong>Include Wildcard SAN (<code class="mono" id="wildcard-preview">*.domain</code>)</strong>
+                      <span class="field-hint">Covers unlimited subdomains with one certificate (requires DNS-01 provider).</span>
+                    </span>
+                    <input type="checkbox" switch role="switch" id="cfg-wildcard" name="include_wildcard">
+                  </label>
+
+                  <label class="switch-row" for="cfg-staging">
+                    <span class="switch-copy">
+                      <strong>Use Let's Encrypt Staging Environment</strong>
+                      <span class="field-hint">Use Staging for testing rate limits; disable (Production) for a browser-trusted green padlock.</span>
+                    </span>
+                    <input type="checkbox" switch role="switch" id="cfg-staging" name="staging">
+                  </label>
+
+                  <label class="switch-row" for="cfg-auto-renew">
+                    <span class="switch-copy">
+                      <strong>Automatic Background Renewal</strong>
+                      <span class="field-hint">Checks certificate expiry every 6 hours and renews automatically inside the renewal window.</span>
+                    </span>
+                    <input type="checkbox" switch role="switch" id="cfg-auto-renew" name="auto_renew">
+                  </label>
+                </div>
+
+                <div class="form-grid form-grid-2">
+                  <div class="field">
+                    <label for="cfg-renew-days">Renew Window (days)</label>
+                    <input type="number" id="cfg-renew-days" name="renew_before_days" min="1" max="89" inputmode="numeric" aria-describedby="cfg-renew-hint">
+                    <span class="field-hint" id="cfg-renew-hint">Renew when remaining lifetime is ≤ this many days (default: 30).</span>
+                  </div>
+
+                  <div class="field">
+                    <label for="cfg-propagation">DNS Propagation Wait (seconds)</label>
+                    <input type="number" id="cfg-propagation" name="propagation_seconds" min="0" max="600" inputmode="numeric" aria-describedby="cfg-prop-hint">
+                    <span class="field-hint" id="cfg-prop-hint">Wait time for DNS TXT record propagation (DuckDNS recommended: 60s).</span>
+                  </div>
+                </div>
+              </fieldset>
+
+              <!-- Proxy & Sync Stack -->
+              <div class="side-stack">
+                <fieldset class="card form-card">
+                  <legend class="card-legend">HTTPS Reverse Proxy (Caddy)</legend>
+                  <p class="card-subtitle">Serves all configured app routes with TLS termination</p>
+
+                  <div class="switch-list">
+                    <label class="switch-row" for="cfg-proxy-enabled">
+                      <span class="switch-copy">
+                        <strong>Enable HTTPS Reverse Proxy</strong>
+                        <span class="field-hint">Routes subdomains over HTTPS and redirects HTTP to HTTPS (308).</span>
+                      </span>
+                      <input type="checkbox" switch role="switch" id="cfg-proxy-enabled" name="proxy_enabled">
+                    </label>
+
+                    <label class="switch-row" for="cfg-hsts">
+                      <span class="switch-copy">
+                        <strong>Enable HSTS Header</strong>
+                        <span class="field-hint">Sends <code class="mono">Strict-Transport-Security</code> so browsers enforce HTTPS.</span>
+                      </span>
+                      <input type="checkbox" switch role="switch" id="cfg-hsts" name="hsts_enabled">
+                    </label>
+                  </div>
+
+                  <div class="form-grid form-grid-2">
+                    <div class="field">
+                      <label for="cfg-http-port">HTTP Redirect Port</label>
+                      <input type="number" id="cfg-http-port" name="http_port" min="1" max="65535" inputmode="numeric">
+                    </div>
+
+                    <div class="field">
+                      <label for="cfg-https-port">HTTPS Port</label>
+                      <input type="number" id="cfg-https-port" name="https_port" min="1" max="65535" inputmode="numeric">
+                    </div>
+                  </div>
+                </fieldset>
+
+                <fieldset class="card form-card">
+                  <legend class="card-legend">ZimaOS System SSL Sync</legend>
+                  <p class="card-subtitle">Replaces the self-signed certificate in <code class="mono">/var/lib/casaos/ssl</code></p>
+
+                  <div class="switch-list">
+                    <label class="switch-row" for="cfg-sync-zimaos">
+                      <span class="switch-copy">
+                        <strong>Sync Active Certificate to ZimaOS</strong>
+                        <span class="field-hint">Backs up original self-signed certs once, writes PEM files atomically, and triggers gateway reload.</span>
+                      </span>
+                      <input type="checkbox" switch role="switch" id="cfg-sync-zimaos" name="sync_zimaos_ssl">
+                    </label>
+                  </div>
+
+                  <div class="field">
+                    <label for="cfg-zimaos-port">ZimaOS Backup SSL Port</label>
+                    <input type="number" id="cfg-zimaos-port" name="zimaos_ssl_port" min="1" max="65535" inputmode="numeric" aria-describedby="cfg-zimaos-port-hint">
+                    <span class="field-hint" id="cfg-zimaos-port-hint">Port for <code class="mono">zimaos-gateway</code> SSL (default <code class="mono">8443</code> so <code class="mono">:443</code> stays free for Caddy).</span>
+                  </div>
+                </fieldset>
+              </div>
+            </div>
+
+            <div class="form-footer-bar">
+              <div class="form-footer-status muted" id="settings-status-msg" role="status" aria-live="polite"></div>
+              <div class="form-footer-actions">
+                <button type="button" class="btn btn-secondary" id="btn-discard-settings">Discard Changes</button>
+                <button type="submit" class="btn btn-primary" id="btn-save-settings">Save Settings</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- TAB 4: ACTIVITY LOGS -->
+      <div role="tabpanel" id="panel-logs" aria-labelledby="tab-logs" hidden="until-found">
+        <div class="panel-inner">
+          <div class="section-header">
+            <div>
+              <h2 id="logs-heading">Activity Logs</h2>
+              <p class="muted">Recent ACME issuances, renewals, ZimaOS certificate syncs, and Caddy reloads.</p>
+            </div>
+            <div class="logs-toolbar">
+              <search class="log-filter-bar" aria-label="Filter activity logs">
+                <label for="log-level-filter" class="visually-hidden">Filter by log level</label>
+                <select id="log-level-filter" name="level">
+                  <option value="all">All Levels</option>
+                  <option value="info">Info &amp; Success</option>
+                  <option value="warning">Warnings</option>
+                  <option value="error">Errors</option>
+                </select>
+                <label for="log-search-input" class="visually-hidden">Search logs</label>
+                <input type="search" id="log-search-input" placeholder="Filter messages…" autocorrect="off" autocapitalize="none" spellcheck="false">
+              </search>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-refresh-logs">Refresh</button>
+              <button type="button" class="btn btn-sm btn-danger-ghost" id="btn-clear-logs">Clear Logs</button>
+            </div>
+          </div>
+
+          <article class="card table-card">
+            <div tabindex="0" role="region" aria-labelledby="logs-heading" class="table-wrapper logs-table-wrapper">
+              <table class="data-table logs-table">
+                <caption class="visually-hidden">SSL Manager Activity Log Entries</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Time</th>
+                    <th scope="col">Level</th>
+                    <th scope="col">Operation</th>
+                    <th scope="col">Details</th>
+                  </tr>
+                </thead>
+                <tbody id="logs-tbody">
+                  <tr>
+                    <td colspan="4" class="empty-cell muted">Loading activity logs…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ADD / EDIT ROUTE MODAL DIALOG -->
+  <dialog id="route-dialog" aria-labelledby="route-dialog-title" closedby="any">
+    <div class="dialog-shell">
+      <header class="dialog-header">
+        <h1 id="route-dialog-title" class="dialog-title">Add HTTPS Route</h1>
+        <button type="button" class="btn btn-ghost btn-icon-only dialog-close" id="btn-close-route-dialog" aria-label="Close dialog">
+          <svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </header>
+
+      <form id="route-form" novalidate>
+        <input type="hidden" id="route-id" name="id">
+        <input type="hidden" id="route-app-id" name="app_id">
+
+        <div class="route-preview-bar mono" aria-live="polite">
+          <span class="route-preview-url" id="route-preview-url">https://app.example.org</span>
+          <span class="route-preview-arrow" aria-hidden="true">→</span>
+          <span class="route-preview-target" id="route-preview-target">http://127.0.0.1:8080</span>
+        </div>
+
+        <div id="route-dialog-error" class="dialog-alert" role="alert" hidden></div>
+
+        <div class="dialog-body">
+          <div class="form-grid form-grid-2">
+            <div class="field">
+              <label for="route-name">Service Name <span class="req" aria-hidden="true">*</span></label>
+              <input type="text" id="route-name" name="name" required autofocus placeholder="e.g. Telegram Watchdog">
+            </div>
+
+            <div class="field">
+              <label for="route-subdomain">Subdomain</label>
+              <input type="text" id="route-subdomain" name="subdomain" placeholder="watchdog (blank = apex)" autocorrect="off" autocapitalize="none" spellcheck="false" pattern="^[a-zA-Z0-9.-]*$" aria-describedby="route-sub-hint">
+              <span class="field-hint" id="route-sub-hint">Leave empty to route the apex domain directly.</span>
+            </div>
+          </div>
+
+          <div class="form-grid form-grid-scheme-target">
+            <div class="field">
+              <label for="route-scheme">Scheme</label>
+              <select id="route-scheme" name="target_scheme">
+                <option value="http">http</option>
+                <option value="https">https</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="route-target">Upstream Target <span class="req" aria-hidden="true">*</span></label>
+              <input type="text" id="route-target" name="target" required placeholder="127.0.0.1:8765" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="route-target-hint">
+              <span class="field-hint" id="route-target-hint">Localhost or LAN host:port (e.g. <code class="mono">127.0.0.1:8765</code>).</span>
+            </div>
+          </div>
+
+          <div class="switch-list compact-switches">
+            <label class="switch-row" for="route-enabled">
+              <span class="switch-copy">
+                <strong>Route Enabled</strong>
+                <span class="field-hint">Serve traffic on this HTTPS hostname.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-enabled" name="enabled" checked>
+            </label>
+
+            <label class="switch-row" for="route-lan-only">
+              <span class="switch-copy">
+                <strong>LAN Only (Private IP Allowlist)</strong>
+                <span class="field-hint">Allows RFC1918 LAN, loopback, &amp; Tailscale/VPN IPs; returns HTTP 403 to external IPs.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-lan-only" name="lan_only">
+            </label>
+
+            <label class="switch-row" for="route-websocket">
+              <span class="switch-copy">
+                <strong>WebSockets Support</strong>
+                <span class="field-hint">Transparently proxies WebSocket upgrade headers for real-time apps.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-websocket" name="websocket" checked>
+            </label>
+
+            <label class="switch-row" for="route-auth-enabled">
+              <span class="switch-copy">
+                <strong>HTTP Basic Auth Password</strong>
+                <span class="field-hint">Require username &amp; password at the reverse proxy before reaching the app.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-auth-enabled" name="basic_auth_enabled">
+            </label>
+          </div>
+
+          <fieldset class="nested-fieldset" id="route-auth-fields" hidden>
+            <legend>Basic Authentication Credentials</legend>
+            <div class="form-grid form-grid-2">
+              <div class="field">
+                <label for="route-auth-user">Username</label>
+                <input type="text" id="route-auth-user" name="basic_auth_user" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="admin">
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="route-auth-password">Password</label>
+                  <span class="badge badge-neutral" id="route-auth-status" hidden>Password set</span>
+                </div>
+                <div class="password-input-group">
+                  <input type="password" id="route-auth-password" name="basic_auth_password" autocomplete="new-password" placeholder="Enter password">
+                  <button type="button" class="btn btn-ghost btn-icon-only" id="btn-toggle-route-pw" aria-pressed="false" aria-label="Show route password">
+                    <svg class="icon icon-eye" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+                      <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                    <svg class="icon icon-eye-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+                      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+                      <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+                      <line x1="2" x2="22" y1="2" y2="22"/>
+                    </svg>
+                  </button>
+                </div>
+                <label class="inline-check" id="route-clear-pw-wrap" hidden>
+                  <input type="checkbox" id="route-clear-password" name="clear_password">
+                  <span>Clear stored password</span>
+                </label>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+
+        <footer class="dialog-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-route-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-route">Save Route</button>
+        </footer>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- CONFIRMATION MODAL DIALOG -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title" closedby="any">
+    <div class="dialog-shell dialog-shell-sm">
+      <header class="dialog-header">
+        <h1 id="confirm-dialog-title" class="dialog-title">Confirm Action</h1>
+      </header>
+      <div class="dialog-body">
+        <p id="confirm-dialog-message" class="confirm-message"></p>
+      </div>
+      <form method="dialog" class="dialog-footer">
+        <button value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+        <button value="confirm" id="confirm-dialog-ok" class="btn btn-danger">Confirm</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- TOAST REGION & ACCESSIBLE LIVE REGION -->
+  <div id="toast-region" class="toast-region" popover="manual" role="region" aria-label="Notifications"></div>
+  <p class="visually-hidden">Screen reader status announcements</p>
+  <div id="sr-announcements" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

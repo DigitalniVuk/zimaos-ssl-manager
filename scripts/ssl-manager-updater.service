@@ -1,0 +1,15 @@
+[Unit]
+Description=ZimaOS SSL Manager Auto-Updater
+Documentation=https://github.com/DigitalniVuk/zimaos-ssl-manager
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/etc/local/ssl-manager-updater.sh
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal

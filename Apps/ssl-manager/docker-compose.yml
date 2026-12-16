@@ -1,0 +1,123 @@
+name: ssl-manager
+
+services:
+  ssl-manager:
+    container_name: ssl-manager
+    image: ghcr.io/digitalnivuk/zimaos-ssl-manager:latest
+    restart: unless-stopped
+    network_mode: host
+    ports:
+      - target: 8780
+        published: "8780"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/ssl-manager/config
+        target: /config
+      - type: bind
+        source: /DATA/AppData/ssl-manager/certs
+        target: /certs
+      - type: bind
+        source: /var/lib/casaos/ssl
+        target: /host/zimaos-ssl
+      - type: bind
+        source: /var/lib/casaos/apps
+        target: /host/zimaos-apps
+        read_only: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+    environment:
+      - TZ=Europe/Belgrade
+      - CONFIG_DIR=/config
+      - CERTS_DIR=/certs
+      - ZIMAOS_SSL_DIR=/host/zimaos-ssl
+      - ZIMAOS_APPS_DIR=/host/zimaos-apps
+      - APP_PORT=8780
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_US: Timezone for certificate logs and renewal timestamps (e.g. Europe/Belgrade, UTC)
+        - container: CONFIG_DIR
+          description:
+            en_US: Container path for persistent configuration, ACME account state, Caddy config, and logs
+        - container: CERTS_DIR
+          description:
+            en_US: Container path for shared live PEM certificates and host gateway reload trigger
+        - container: ZIMAOS_SSL_DIR
+          description:
+            en_US: Container mount point for ZimaOS system SSL directory (/var/lib/casaos/ssl)
+        - container: ZIMAOS_APPS_DIR
+          description:
+            en_US: Read-only mount of installed ZimaOS app definitions for 1-click HTTPS discovery
+        - container: APP_PORT
+          description:
+            en_US: Web UI and REST API HTTP listening port
+      ports:
+        - container: "8780"
+          description:
+            en_US: SSL Manager Web UI and REST API port (HTTP)
+        - container: "80"
+          description:
+            en_US: Reverse proxy HTTP listener (redirects HTTP to HTTPS via 308)
+        - container: "443"
+          description:
+            en_US: Reverse proxy HTTPS wildcard TLS listener (Caddy v2)
+      volumes:
+        - container: /config
+          description:
+            en_US: Persistent configuration, lego ACME account/state, Caddy JSON, and operation logs
+        - container: /certs
+          description:
+            en_US: Shared live PEM certificates (/certs/live/<domain>/) mountable by other apps
+        - container: /host/zimaos-ssl
+          description:
+            en_US: ZimaOS host SSL directory for automatic system-wide certificate sync
+        - container: /host/zimaos-apps
+          description:
+            en_US: Read-only ZimaOS apps directory for 1-click HTTPS route auto-discovery
+        - container: /var/run/docker.sock
+          description:
+            en_US: Read-only Docker socket for live container and port auto-discovery
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: ssl-manager
+  store_app_id: ssl-manager
+  title:
+    en_US: SSL Manager
+  tagline:
+    en_US: Automated Let's Encrypt wildcard SSL, ZimaOS cert sync & Caddy HTTPS proxy
+  description:
+    en_US: >-
+      All-in-one lightweight SSL manager for ZimaOS that issues and auto-renews
+      Let's Encrypt wildcard certificates via DuckDNS DNS-01 (plus Cloudflare
+      and HTTP-01), exports shared PEM certificates for all Docker apps, syncs
+      trusted certificates into ZimaOS system SSL, and runs a built-in Caddy v2
+      reverse proxy with 1-click ZimaOS app discovery, LAN-only rules, and
+      optional per-route Basic Auth.
+  developer: DigitalniVuk
+  author: DigitalniVuk
+  category: Utilities
+  scheme: http
+  index: /
+  port_map: "8780"
+  icon: https://raw.githubusercontent.com/DigitalniVuk/zimaos-ssl-manager/main/app/static/icon.svg
+  version: "1.0.0"
+  tips:
+    before_install:
+      en_US: >-
+        Runs with host networking to serve HTTPS on port 443 and HTTP redirects
+        on port 80. Use scripts/install-zimaos.sh so zimaos-gateway is safely
+        moved to port 8443 first, then open the Web UI on port 8780 to issue
+        your wildcard certificate and enable 1-click HTTPS routes.
