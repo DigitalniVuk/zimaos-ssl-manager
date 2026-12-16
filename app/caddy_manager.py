@@ -187,15 +187,46 @@ def build_caddy_config(
         if cfg.proxy.https_port == 443
         else f"https://{{http.request.host}}:{cfg.proxy.https_port}{{http.request.uri}}"
     )
+    clean_domain = cfg.acme.domain.strip().lower()
+    domain_redirect_location = (
+        f"https://{clean_domain}{{http.request.uri}}"
+        if cfg.proxy.https_port == 443
+        else f"https://{clean_domain}:{cfg.proxy.https_port}{{http.request.uri}}"
+    )
 
-    http_redirect_server: dict[str, Any] = {
-        "listen": [f":{cfg.proxy.http_port}"],
-        "automatic_https": {
-            "disable": True,
-            "disable_redirects": True,
+    # Identify LAN fallback upstream (enabled apex route, defaulting to ZimaOS Dashboard :81)
+    lan_fallback_dial = "127.0.0.1:81"
+    lan_fallback_scheme = "http"
+    for route in cfg.routes:
+        if route.enabled and not route.subdomain.strip() and route.target.strip():
+            lan_fallback_dial = sanitize_target(route.target)
+            lan_fallback_scheme = route.target_scheme
+            break
+
+    lan_reverse_proxy: dict[str, Any] = {
+        "handler": "reverse_proxy",
+        "upstreams": [{"dial": lan_fallback_dial}],
+        "headers": {
+            "request": {
+                "set": {
+                    "X-Forwarded-Proto": ["{http.request.scheme}"],
+                    "X-Forwarded-Host": ["{http.request.host}"],
+                }
+            }
         },
-        "routes": [
+    }
+    if lan_fallback_scheme == "https":
+        lan_reverse_proxy["transport"] = {
+            "protocol": "http",
+            "tls": {"insecure_skip_verify": True},
+        }
+
+    domain_hosts = [clean_domain, f"*.{clean_domain}"] if clean_domain else []
+    http_routes: list[dict[str, Any]] = []
+    if domain_hosts:
+        http_routes.append(
             {
+                "match": [{"host": domain_hosts}],
                 "handle": [
                     {
                         "handler": "static_response",
@@ -207,7 +238,39 @@ def build_caddy_config(
                 ],
                 "terminal": True,
             }
-        ],
+        )
+    # Allow direct LAN IP / local hostname HTTP access (e.g. http://10.0.0.198) without SSL warnings
+    http_routes.append(
+        {
+            "match": [{"remote_ip": {"ranges": list(LAN_IP_RANGES)}}],
+            "handle": [lan_reverse_proxy],
+            "terminal": True,
+        }
+    )
+    http_routes.append(
+        {
+            "handle": [
+                {
+                    "handler": "static_response",
+                    "status_code": 308,
+                    "headers": {
+                        "Location": [
+                            domain_redirect_location if clean_domain else redirect_location
+                        ],
+                    },
+                }
+            ],
+            "terminal": True,
+        }
+    )
+
+    http_redirect_server: dict[str, Any] = {
+        "listen": [f":{cfg.proxy.http_port}"],
+        "automatic_https": {
+            "disable": True,
+            "disable_redirects": True,
+        },
+        "routes": http_routes,
     }
 
     https_routes: list[dict[str, Any]] = []
@@ -218,6 +281,15 @@ def build_caddy_config(
         if not fqdn:
             continue
         https_routes.append(_build_route_entry(route, cfg))
+
+    # Allow LAN IP HTTPS fallback (e.g. https://10.0.0.198) to reach ZimaOS Dashboard cleanly
+    https_routes.append(
+        {
+            "match": [{"remote_ip": {"ranges": list(LAN_IP_RANGES)}}],
+            "handle": [lan_reverse_proxy],
+            "terminal": True,
+        }
+    )
 
     https_routes.append(
         {
@@ -233,13 +305,14 @@ def build_caddy_config(
         }
     )
 
+    tls_policy: dict[str, Any] = {"default_sni": clean_domain} if clean_domain else {}
     https_proxy_server: dict[str, Any] = {
         "listen": [f":{cfg.proxy.https_port}"],
         "automatic_https": {
             "disable": True,
             "disable_redirects": True,
         },
-        "tls_connection_policies": [{}],
+        "tls_connection_policies": [tls_policy],
         "routes": https_routes,
     }
 

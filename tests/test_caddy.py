@@ -122,20 +122,32 @@ def test_build_caddy_config_http_redirect_wildcard_tls_and_host_matchers(
 
     servers = caddy_cfg["apps"]["http"]["servers"]
 
-    # HTTP -> HTTPS 308 redirect on :80
+    # HTTP -> HTTPS 308 redirect on :80 for configured domain, plus direct LAN IP proxy
     http_srv = servers["http_redirect"]
     assert http_srv["listen"] == [":80"]
+    assert http_srv["routes"][0]["match"] == [
+        {"host": ["peric-net.duckdns.org", "*.peric-net.duckdns.org"]}
+    ]
     redir_handler = http_srv["routes"][0]["handle"][0]
     assert redir_handler["handler"] == "static_response"
     assert redir_handler["status_code"] == 308
     assert redir_handler["headers"]["Location"] == [
         "https://{http.request.host}{http.request.uri}"
     ]
+    # LAN IP HTTP access proxies directly to ZimaOS Dashboard without SSL errors
+    lan_http_route = http_srv["routes"][1]
+    assert lan_http_route["match"] == [{"remote_ip": {"ranges": list(LAN_IP_RANGES)}}]
+    assert lan_http_route["handle"][0]["handler"] == "reverse_proxy"
+    assert lan_http_route["handle"][0]["upstreams"] == [{"dial": "127.0.0.1:81"}]
 
-    # HTTPS listener on :443
+    # HTTPS listener on :443 with default_sni for bare-IP TLS handshakes + LAN fallback
     https_srv = servers["https_proxy"]
     assert https_srv["listen"] == [":443"]
-    assert https_srv["tls_connection_policies"] == [{}]
+    assert https_srv["tls_connection_policies"] == [{"default_sni": "peric-net.duckdns.org"}]
+    lan_https_fallback = https_srv["routes"][-2]
+    assert lan_https_fallback["match"] == [{"remote_ip": {"ranges": list(LAN_IP_RANGES)}}]
+    assert lan_https_fallback["handle"][0]["handler"] == "reverse_proxy"
+    assert lan_https_fallback["handle"][0]["upstreams"] == [{"dial": "127.0.0.1:81"}]
 
     # Apex and subdomain host matchers exist; disabled route is excluded.
     apex_route = _find_route_for_host(caddy_cfg, "peric-net.duckdns.org")
