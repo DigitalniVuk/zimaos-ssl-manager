@@ -25,6 +25,7 @@ from app.config import (
     is_caddy_managed,
     sanitize_target,
 )
+from app.zimaos_auth import ZIMAOS_APP_URL_PROXY_PATHS
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +255,39 @@ def _build_zimaos_sso_apex_routes(domain: str, auth_dial: str) -> list[dict[str,
     ]
 
 
+def _build_zimaos_dashboard_port_proxy_route(
+    domain: str, auth_dial: str
+) -> dict[str, Any]:
+    """Build Caddy apex route that adapts ZimaOS dashboard app URLs to the active external port."""
+    return {
+        "match": [
+            {
+                "host": [domain],
+                "method": ["GET"],
+                "path": list(ZIMAOS_APP_URL_PROXY_PATHS),
+            }
+        ],
+        "handle": [
+            {
+                "handler": "reverse_proxy",
+                "upstreams": [{"dial": auth_dial}],
+                "rewrite": {
+                    "uri": "/api/zimaos-auth/proxy/zimaos-api{http.request.uri.path}"
+                },
+                "headers": {
+                    "request": {
+                        "set": {
+                            "X-Forwarded-Proto": ["{http.request.scheme}"],
+                            "X-Forwarded-Host": ["{http.request.hostport}"],
+                        }
+                    }
+                },
+            }
+        ],
+        "terminal": True,
+    }
+
+
 def _build_route_entry(route: ProxyRoute, cfg: AppConfig) -> dict[str, Any]:
     """Build a single Caddy v2 HTTP route object for a ProxyRoute."""
     fqdn = compute_fqdn(route.subdomain, cfg.acme.domain)
@@ -266,7 +300,7 @@ def _build_route_entry(route: ProxyRoute, cfg: AppConfig) -> dict[str, Any]:
             "request": {
                 "set": {
                     "X-Forwarded-Proto": ["{http.request.scheme}"],
-                    "X-Forwarded-Host": ["{http.request.host}"],
+                    "X-Forwarded-Host": ["{http.request.hostport}"],
                 }
             }
         },
@@ -426,7 +460,7 @@ def build_caddy_config(
             "request": {
                 "set": {
                     "X-Forwarded-Proto": ["{http.request.scheme}"],
-                    "X-Forwarded-Host": ["{http.request.host}"],
+                    "X-Forwarded-Host": ["{http.request.hostport}"],
                 }
             }
         },
@@ -493,9 +527,16 @@ def build_caddy_config(
     any_zimaos_auth = any(
         r.enabled and r.require_zimaos_auth and r.subdomain.strip() for r in cfg.routes
     )
+    has_apex_route = any(
+        r.enabled and not r.subdomain.strip() and r.target.strip() for r in cfg.routes
+    )
+    auth_dial = f"127.0.0.1:{get_app_port()}"
     if any_zimaos_auth and clean_domain:
-        auth_dial = f"127.0.0.1:{get_app_port()}"
         https_routes.extend(_build_zimaos_sso_apex_routes(clean_domain, auth_dial))
+    if has_apex_route and clean_domain:
+        https_routes.append(
+            _build_zimaos_dashboard_port_proxy_route(clean_domain, auth_dial)
+        )
 
     for route in cfg.routes:
         if not route.enabled or not route.target.strip():

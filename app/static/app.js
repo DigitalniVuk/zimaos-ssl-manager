@@ -89,6 +89,17 @@
     return port === 443 ? `https://${fqdn}` : `https://${fqdn}:${port}`;
   }
 
+  function getEffectiveHttpsPort() {
+    const cfgPort = (state.status && state.status.caddy && state.status.caddy.https_port) || 443;
+    if (window.location.protocol === 'https:' && window.location.port) {
+      const parsed = Number.parseInt(window.location.port, 10);
+      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) {
+        return parsed;
+      }
+    }
+    return cfgPort;
+  }
+
   async function copyToClipboard(text) {
     if (!text || text === '—') return false;
     if (navigator.clipboard && window.isSecureContext) {
@@ -875,7 +886,7 @@
     const grid = $('discovered-apps-grid');
     const apps = state.discoveredApps || [];
     const domain = (state.status && state.status.domain) || (state.config && state.config.acme && state.config.acme.domain) || 'peric-net.duckdns.org';
-    const httpsPort = (state.status && state.status.caddy && state.status.caddy.https_port) || 443;
+    const httpsPort = getEffectiveHttpsPort();
 
     if (apps.length === 0) {
       grid.innerHTML = '<div class="empty-inline muted">No ZimaOS apps discovered yet. You can still add any custom route below.</div>';
@@ -958,7 +969,8 @@
           ? '<span class="badge badge-ok" title="ZimaOS Dashboard Web URL points to this HTTPS subdomain">Dashboard URL</span>'
           : '';
 
-        const safeUrl = route.url || computeHttpsUrl(route.fqdn, 443);
+        const httpsPort = getEffectiveHttpsPort();
+        const safeUrl = route.fqdn ? computeHttpsUrl(route.fqdn, httpsPort) : (route.url || '');
 
         return `
           <tr class="${route.enabled ? '' : 'row-disabled'}" data-route-id="${escapeHtml(route.id)}">
@@ -1348,7 +1360,7 @@
       (state.status && state.status.domain) ||
       (state.config && state.config.acme && state.config.acme.domain) ||
       'peric-net.duckdns.org';
-    const httpsPort = (state.status && state.status.caddy && state.status.caddy.https_port) || 443;
+    const httpsPort = getEffectiveHttpsPort();
     const sub = $('route-subdomain').value;
     const scheme = $('route-scheme').value || 'http';
     const target = ($('route-target').value || '127.0.0.1:8080').trim();

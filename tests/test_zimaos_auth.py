@@ -14,6 +14,7 @@ from app.zimaos_auth import (
     SSO_REFRESH_COOKIE,
     extract_tokens_from_zimaos_response,
     is_safe_redirect_url,
+    rewrite_zimaos_app_urls,
 )
 
 
@@ -367,3 +368,197 @@ def test_login_proxy_bridge_session_and_logout(
     logout_cookies = logout.headers.get_list("set-cookie")
     assert any(f"{SSO_ACCESS_COOKIE}=" in c and "Max-Age=0" in c for c in logout_cookies)
     assert any(f"{SSO_REFRESH_COOKIE}=" in c and "Max-Age=0" in c for c in logout_cookies)
+
+
+def test_rewrite_zimaos_app_urls_handles_dashboard_appgrid_and_non_managed() -> None:
+    payload = {
+        "data": {
+            "revision": 7,
+            "items": [
+                {
+                    "id": "zimaapp://v2app/bware-cyber",
+                    "name": "bWare Cyber",
+                    "type": "app",
+                    "url": "https://bware-cyber.peric-net.duckdns.org/",
+                    "app": {
+                        "scheme": "https",
+                        "hostname": "bware-cyber.peric-net.duckdns.org",
+                        "port": "443",
+                        "index": "/",
+                    },
+                },
+                {
+                    "id": "zimaapp://v2app/ssl-manager",
+                    "name": "SSL Manager",
+                    "type": "app",
+                    "url": "https://ssl.peric-net.duckdns.org:443/routes",
+                    "app": {
+                        "scheme": "https",
+                        "hostname": "ssl.peric-net.duckdns.org",
+                        "port": 443,
+                        "index": "/",
+                    },
+                },
+                {
+                    "id": "zimaapp://v2app/duckdns",
+                    "name": "duckdns",
+                    "type": "app",
+                    "app": {
+                        "scheme": "http",
+                        "hostname": "",
+                        "port": None,
+                        "index": "/",
+                    },
+                },
+                {
+                    "id": "link://external",
+                    "name": "Docs",
+                    "type": "link",
+                    "url": "https://example.com/docs",
+                    "app": {
+                        "scheme": "https",
+                        "hostname": "example.com",
+                        "port": "443",
+                    },
+                },
+                {
+                    "id": "zimaapp://v2app/custom-port",
+                    "name": "Custom",
+                    "type": "app",
+                    "url": "https://custom.peric-net.duckdns.org:9443/",
+                    "app": {
+                        "scheme": "https",
+                        "hostname": "custom.peric-net.duckdns.org",
+                        "port": "9443",
+                    },
+                },
+                {
+                    "id": "module://files",
+                    "name": "Files",
+                    "type": "module",
+                    "url": "/modules/icewhale_files/",
+                },
+            ],
+        }
+    }
+
+    rewritten = rewrite_zimaos_app_urls(
+        payload,
+        base_domain="peric-net.duckdns.org",
+        target_port="8443",
+        configured_https_port=443,
+    )
+    items = rewritten["data"]["items"]
+
+    # Managed HTTPS apps get port :8443 injected in both url and nested app.port
+    assert items[0]["url"] == "https://bware-cyber.peric-net.duckdns.org:8443/"
+    assert items[0]["app"]["port"] == "8443"
+
+    # Integer port preserves type; explicit :443 in url gets rewritten preserving path
+    assert items[1]["url"] == "https://ssl.peric-net.duckdns.org:8443/routes"
+    assert items[1]["app"]["port"] == 8443
+
+    # Local/unmanaged HTTP app stays untouched
+    assert items[2]["app"]["port"] is None
+    assert items[2]["app"]["hostname"] == ""
+
+    # External domain stays untouched
+    assert items[3]["url"] == "https://example.com/docs"
+    assert items[3]["app"]["port"] == "443"
+
+    # Non-default custom port stays untouched
+    assert items[4]["url"] == "https://custom.peric-net.duckdns.org:9443/"
+    assert items[4]["app"]["port"] == "9443"
+
+    # Relative module path stays untouched
+    assert items[5]["url"] == "/modules/icewhale_files/"
+
+
+def test_proxy_zimaos_app_urls_rewrites_on_8443_and_passes_through_on_lan(
+    test_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    test_client.put("/api/config", json={"acme": {"domain": "peric-net.duckdns.org"}})
+    seen_urls: list[str] = []
+    seen_auth: list[str] = []
+
+    def mock_gateway(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        seen_auth.append(request.headers.get("authorization", ""))
+        if request.url.path == "/v2/dashboard/list":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "revision": 12,
+                        "items": [
+                            {
+                                "id": "zimaapp://v2app/bware-cyber",
+                                "name": "bWare Cyber",
+                                "type": "app",
+                                "app": {
+                                    "scheme": "https",
+                                    "hostname": "bware-cyber.peric-net.duckdns.org",
+                                    "port": "443",
+                                    "index": "/",
+                                },
+                            }
+                        ],
+                    }
+                },
+            )
+        if request.url.path == "/v2/app_management/web/appgrid":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "name": "bware-cyber",
+                            "scheme": "https",
+                            "hostname": "bware-cyber.peric-net.duckdns.org",
+                            "port": "443",
+                            "index": "/",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    _patch_zimaos_gateway(monkeypatch, mock_gateway)
+
+    # Disallowed upstream path must be rejected (no arbitrary proxy / SSRF)
+    blocked = test_client.get(
+        "/api/zimaos-auth/proxy/zimaos-api/v2/app_management/compose/bware-cyber",
+        headers={
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "peric-net.duckdns.org:8443",
+        },
+    )
+    assert blocked.status_code == 404
+    assert seen_urls == []
+
+    # Remote access over :8443 rewrites app port to "8443" and preserves query string + auth
+    remote_resp = test_client.get(
+        "/api/zimaos-auth/proxy/zimaos-api/v2/dashboard/list?filter=docker&fast=true",
+        headers={
+            "Authorization": "my-zima-jwt",
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "peric-net.duckdns.org:8443",
+        },
+    )
+    assert remote_resp.status_code == 200
+    assert seen_urls[-1].endswith("/v2/dashboard/list?filter=docker&fast=true")
+    assert seen_auth[-1] == "my-zima-jwt"
+    assert remote_resp.headers["cache-control"] == "no-store"
+    assert remote_resp.json()["data"]["items"][0]["app"]["port"] == "8443"
+
+    # LAN access over default :443 passes through untouched ("443")
+    lan_resp = test_client.get(
+        "/api/zimaos-auth/proxy/zimaos-api/v2/app_management/web/appgrid",
+        headers={
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "peric-net.duckdns.org",
+        },
+    )
+    assert lan_resp.status_code == 200
+    assert lan_resp.json()["data"][0]["port"] == "443"

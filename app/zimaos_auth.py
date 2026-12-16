@@ -23,7 +23,7 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunparse
 
 import httpx
 from fastapi import APIRouter, Request, Response
@@ -34,6 +34,15 @@ SSO_REFRESH_COOKIE = "zimaos_sso_refresh"
 ACCESS_COOKIE_MAX_AGE = 7 * 24 * 3600
 REFRESH_COOKIE_MAX_AGE = 30 * 24 * 3600
 VERIFY_CACHE_TTL_SECONDS = 25.0
+
+ZIMAOS_APP_URL_PROXY_PATHS: tuple[str, ...] = (
+    "/v2/dashboard/list",
+    "/v2/dashboard/resource",
+    "/v2/dashboard/links",
+    "/v2/app_management/web/appgrid",
+    "/v2/app_management/installed/list",
+)
+_ALLOWED_APP_URL_PROXY_PATHS: frozenset[str] = frozenset(ZIMAOS_APP_URL_PROXY_PATHS)
 
 
 def get_zimaos_gateway_url() -> str:
@@ -228,6 +237,109 @@ def _extract_host_and_port(raw_host: str) -> tuple[str, str]:
         if port.isdigit():
             return host.lower(), port
     return cleaned.lower(), ""
+
+
+def _is_managed_domain_host(hostname: str, base_domain: str) -> bool:
+    """Return True if hostname equals base_domain or is a subdomain of it."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    base = (base_domain or "").strip().lower().rstrip(".")
+    if not host or not base:
+        return False
+    return host == base or host.endswith(f".{base}")
+
+
+def _rewrite_managed_https_url(
+    url: str,
+    *,
+    base_domain: str,
+    target_port: str,
+    replaceable_ports: set[str],
+) -> str:
+    """Adapt an HTTPS URL on the managed domain to match the incoming browser port."""
+    raw = url.strip()
+    if not raw or "://" not in raw:
+        return url
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return url
+    if parsed.scheme.lower() != "https":
+        return url
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not _is_managed_domain_host(host, base_domain):
+        return url
+
+    current_port = str(parsed.port) if parsed.port is not None else ""
+    if current_port and current_port not in replaceable_ports:
+        return url
+    if (current_port or "443") == target_port:
+        return url
+
+    userinfo = ""
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo += f":{parsed.password}"
+        userinfo += "@"
+
+    new_netloc = f"{userinfo}{host}" if target_port == "443" else f"{userinfo}{host}:{target_port}"
+    return urlunparse(parsed._replace(netloc=new_netloc))
+
+
+def rewrite_zimaos_app_urls(
+    payload: Any,
+    *,
+    base_domain: str,
+    target_port: str,
+    configured_https_port: int = 443,
+) -> Any:
+    """Rewrite managed-domain HTTPS app ports/URLs in ZimaOS API JSON for non-default access ports."""
+    clean_base = (base_domain or "").strip().lower().rstrip(".")
+    clean_port = (target_port or "").strip()
+    if not clean_base or not clean_port or not clean_port.isdigit():
+        return payload
+
+    replaceable_ports = {"443", str(configured_https_port)}
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        out = {k: _walk(v) for k, v in node.items()}
+
+        url_val = out.get("url")
+        if isinstance(url_val, str) and url_val:
+            out["url"] = _rewrite_managed_https_url(
+                url_val,
+                base_domain=clean_base,
+                target_port=clean_port,
+                replaceable_ports=replaceable_ports,
+            )
+
+        raw_host = out.get("hostname")
+        if isinstance(raw_host, str) and raw_host.strip():
+            host_only, host_port = _extract_host_and_port(raw_host)
+            if _is_managed_domain_host(host_only, clean_base):
+                scheme = str(out.get("scheme") or "").strip().lower()
+                raw_port = out.get("port")
+                port_str = "" if raw_port is None else str(raw_port).strip()
+                is_https_entry = scheme == "https" or (
+                    not scheme
+                    and (port_str in replaceable_ports or host_port in replaceable_ports)
+                )
+                if is_https_entry and (not port_str or port_str in replaceable_ports):
+                    if isinstance(raw_port, int) and not isinstance(raw_port, bool):
+                        out["port"] = int(clean_port)
+                    else:
+                        out["port"] = clean_port
+                    if host_port and host_port in replaceable_ports:
+                        out["hostname"] = host_only
+
+        return out
+
+    return _walk(payload)
 
 
 def _cookie_domain_for(base_domain: str) -> str | None:
@@ -712,5 +824,93 @@ def build_zimaos_auth_router(manager: Any, verifier: ZimaosAuthVerifier) -> APIR
     @router.post("/api/zimaos-auth/proxy/refresh", include_in_schema=False)
     async def proxy_zimaos_refresh(request: Request) -> Response:
         return await _transparent_zimaos_auth_proxy(request, "/v1/users/refresh")
+
+    @router.get(
+        "/api/zimaos-auth/proxy/zimaos-api/{upstream_path:path}",
+        include_in_schema=False,
+    )
+    async def proxy_zimaos_app_urls(request: Request, upstream_path: str) -> Response:
+        """Forward read-only ZimaOS dashboard/app-list APIs and preserve non-default external HTTPS ports."""
+        normalized_path = "/" + upstream_path.lstrip("/")
+        if normalized_path not in _ALLOWED_APP_URL_PROXY_PATHS:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+
+        base_domain = manager.config.acme.domain
+        configured_https_port = manager.config.proxy.https_port
+        raw_host = (
+            request.headers.get("x-forwarded-host")
+            or request.headers.get("host")
+            or base_domain
+        )
+        proto = (
+            request.headers.get("x-forwarded-proto")
+            or request.url.scheme
+            or "https"
+        ).split(",", 1)[0].strip().lower()
+        _, req_port = _extract_host_and_port(raw_host)
+
+        effective_port = req_port or ("443" if proto == "https" else "")
+        should_rewrite = bool(
+            proto == "https"
+            and effective_port
+            and effective_port != str(configured_https_port)
+        )
+
+        forward_headers: dict[str, str] = {}
+        for h in ("authorization", "cookie", "accept", "accept-language", "user-agent"):
+            if h in request.headers:
+                forward_headers[h] = request.headers[h]
+        if not should_rewrite:
+            for h in ("if-none-match", "if-modified-since"):
+                if h in request.headers:
+                    forward_headers[h] = request.headers[h]
+
+        target_url = f"{verifier.gateway_url}{normalized_path}"
+        if request.url.query:
+            target_url = f"{target_url}?{request.url.query}"
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                upstream = await client.get(target_url, headers=forward_headers)
+        except httpx.HTTPError as exc:
+            return JSONResponse(
+                {"success": 502, "message": f"ZimaOS gateway unavailable: {exc}"},
+                status_code=502,
+            )
+
+        out_headers: dict[str, str] = {}
+        if "content-type" in upstream.headers:
+            out_headers["content-type"] = upstream.headers["content-type"]
+        if should_rewrite:
+            out_headers["cache-control"] = "no-store"
+        else:
+            for h in ("cache-control", "etag", "last-modified"):
+                if h in upstream.headers:
+                    out_headers[h] = upstream.headers[h]
+
+        if should_rewrite and upstream.status_code == 200:
+            ctype = (upstream.headers.get("content-type") or "").lower()
+            if "json" in ctype or upstream.content.lstrip().startswith((b"{", b"[")):
+                try:
+                    parsed = upstream.json()
+                    rewritten = rewrite_zimaos_app_urls(
+                        parsed,
+                        base_domain=base_domain,
+                        target_port=effective_port,
+                        configured_https_port=configured_https_port,
+                    )
+                    return JSONResponse(
+                        content=rewritten,
+                        status_code=upstream.status_code,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                except Exception:
+                    pass
+
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            headers=out_headers,
+        )
 
     return router

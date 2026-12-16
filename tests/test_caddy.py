@@ -35,7 +35,7 @@ def _find_route_for_host(caddy_cfg: dict[str, Any], host: str) -> dict[str, Any]
     routes = caddy_cfg["apps"]["http"]["servers"]["https_proxy"]["routes"]
     for route in routes:
         for matcher in route.get("match", []):
-            if host in matcher.get("host", []):
+            if host in matcher.get("host", []) and "path" not in matcher:
                 return route
     return None
 
@@ -319,7 +319,7 @@ def test_build_caddy_config_zimaos_sso_forward_auth_and_apex_bridge(
     caddy_cfg = build_caddy_config(cfg, certs_dir=isolated_env["certs_dir"])
     https_routes = caddy_cfg["apps"]["http"]["servers"]["https_proxy"]["routes"]
 
-    # First 3 routes must be the apex SSO bridge endpoints
+    # First 3 routes must be the apex SSO bridge endpoints, followed by dashboard port proxy
     sso_paths = [r["match"][0].get("path") for r in https_routes[:3]]
     assert sso_paths == [["/_zimaos_sso/*"], ["/v1/users/login"], ["/v1/users/refresh"]]
     assert https_routes[1]["handle"][0]["rewrite"]["uri"] == "/api/zimaos-auth/proxy/login"
@@ -329,10 +329,29 @@ def test_build_caddy_config_zimaos_sso_forward_auth_and_apex_bridge(
         == ["{http.request.hostport}"]
     )
 
+    dash_port_route = https_routes[3]
+    assert dash_port_route["match"][0]["host"] == ["peric-net.duckdns.org"]
+    assert dash_port_route["match"][0]["method"] == ["GET"]
+    assert "/v2/dashboard/list" in dash_port_route["match"][0]["path"]
+    assert "/v2/app_management/web/appgrid" in dash_port_route["match"][0]["path"]
+    assert "/v2/app_management/installed/list" in dash_port_route["match"][0]["path"]
+    assert (
+        dash_port_route["handle"][0]["rewrite"]["uri"]
+        == "/api/zimaos-auth/proxy/zimaos-api{http.request.uri.path}"
+    )
+    assert (
+        dash_port_route["handle"][0]["headers"]["request"]["set"]["X-Forwarded-Host"]
+        == ["{http.request.hostport}"]
+    )
+
     # Apex dashboard route itself must NOT get forward_auth (no redirect loop)
-    apex_route = https_routes[3]
+    apex_route = https_routes[4]
     assert apex_route["match"] == [{"host": ["peric-net.duckdns.org"]}]
-    assert len([h for h in apex_route["handle"] if h.get("handler") == "reverse_proxy"]) == 1
+    apex_rps = [h for h in apex_route["handle"] if h.get("handler") == "reverse_proxy"]
+    assert len(apex_rps) == 1
+    assert apex_rps[0]["headers"]["request"]["set"]["X-Forwarded-Host"] == [
+        "{http.request.hostport}"
+    ]
 
     # Watchdog route gets forward_auth (admin_only=true) before upstream reverse_proxy
     wd_route = _find_route_for_host(caddy_cfg, "watchdog.peric-net.duckdns.org")
