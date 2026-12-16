@@ -259,15 +259,16 @@ def test_build_lego_command_duckdns_staging_and_prod(tmp_path: Path) -> None:
     assert "--server" in argv_stg
     assert argv_stg[argv_stg.index("--server") + 1] == LETSENCRYPT_STAGING_URL
     assert "--dns.resolvers" in argv_stg
-    assert "--dns.propagation-wait" in argv_stg
-    assert argv_stg[argv_stg.index("--dns.propagation-wait") + 1] == "45s"
+    assert "--dns.propagation.wait" in argv_stg
+    assert argv_stg[argv_stg.index("--dns.propagation.wait") + 1] == "45s"
 
-    # Both apex and wildcard domains must be passed via -d.
+    # Both apex and wildcard domains must be passed via -d; lego v5 puts 'run' before flags.
     domain_args = [
         argv_stg[i + 1] for i, a in enumerate(argv_stg) if a == "-d"
     ]
     assert domain_args == ["peric-net.duckdns.org", "*.peric-net.duckdns.org"]
-    assert argv_stg[-1] == "run"
+    assert "run" in argv_stg
+    assert argv_stg.index("run") < argv_stg.index("--accept-tos")
 
     # Secret token MUST be passed via env, NEVER in argv!
     assert env_stg["DUCKDNS_TOKEN"] == token
@@ -474,17 +475,18 @@ async def test_acme_manager_check_and_renew_if_due(
     assert renew_res.action == "renew"
     assert renew_res.renewed is True
     assert len(invocations) == 1
-    assert "renew" in invocations[0]
+    assert "run" in invocations[0]
+    assert "--renew-days" in invocations[0]
+    assert invocations[0][invocations[0].index("--renew-days") + 1] == "30"
     assert renew_res.cert is not None
     assert renew_res.cert.days_remaining == 89
 
-    # 3) >30 days remaining with force=True -> renews anyway with --days 999.
+    # 3) >30 days remaining with force=True -> renews anyway with --renew-force.
     force_res = await mgr.check_and_renew_if_due(cfg, force=True)
     assert force_res.ok is True
     assert force_res.renewed is True
     assert len(invocations) == 2
-    assert "--days" in invocations[1]
-    assert invocations[1][invocations[1].index("--days") + 1] == "999"
+    assert "--renew-force" in invocations[1]
 
 
 @pytest.mark.asyncio

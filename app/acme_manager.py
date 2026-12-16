@@ -144,6 +144,9 @@ def build_lego_command(
 
     argv: list[str] = [
         get_lego_bin(lego_bin),
+        "--log.format",
+        "text",
+        "run",
         "--accept-tos",
         "--path",
         str(lego_dir),
@@ -151,6 +154,8 @@ def build_lego_command(
         acme.email.strip(),
         "--server",
         server_url,
+        "--force-cert-domains",
+        "--no-random-sleep",
     ]
 
     extra_env: dict[str, str] = {}
@@ -159,7 +164,7 @@ def build_lego_command(
         argv.extend(["--dns", provider["lego_dns"]])
         argv.extend(["--dns.resolvers", DEFAULT_DNS_RESOLVER])
         if acme.propagation_seconds > 0:
-            argv.extend(["--dns.propagation-wait", f"{acme.propagation_seconds}s"])
+            argv.extend(["--dns.propagation.wait", f"{acme.propagation_seconds}s"])
 
         token_env = provider["token_env"]
         if token_env:
@@ -183,13 +188,9 @@ def build_lego_command(
         argv.extend(["-d", f"*.{domain}"])
 
     if action == "renew":
-        argv.append("renew")
-        if force:
-            argv.extend(["--days", "999"])
-        else:
-            argv.extend(["--days", str(acme.renew_before_days)])
-    else:
-        argv.append("run")
+        argv.extend(["--renew-days", str(acme.renew_before_days)])
+    if force:
+        argv.append("--renew-force")
 
     return argv, extra_env
 

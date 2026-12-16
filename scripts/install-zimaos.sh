@@ -311,11 +311,11 @@ seed_from_duckdns_container() {
         return 0
     fi
 
-    # Take first comma-separated subdomain and normalize to <sub >.duckdns.org
+    # Take first non-placeholder comma-separated subdomain and normalize to <sub>.duckdns.org
     local first_sub="${raw_subs%%,*}"
     first_sub="$(printf '%s' "${first_sub}" | tr -d '[:space:]')"
     local domain="peric-net.duckdns.org"
-    if [[ -n "${first_sub}" ]]; then
+    if [[ -n "${first_sub}" && "${first_sub}" != "subdomain1" && "${first_sub}" != "subdomain" ]]; then
         if [[ "${first_sub}" == *.duckdns.org ]]; then
             domain="${first_sub}"
         else
