@@ -405,12 +405,21 @@
                 <h2 id="routes-table-heading">Configured HTTPS Routes</h2>
                 <p class="muted">Each enabled route is served over wildcard TLS by Caddy and hot-reloaded with zero downtime.</p>
               </div>
-              <button type="button" class="btn btn-primary" id="btn-add-route">
-                <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14"/>
-                </svg>
-                <span>Add Custom Route</span>
-              </button>
+              <div class="section-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="btn btn-secondary" id="btn-sync-app-urls" title="Update all enabled ZimaOS apps' Dashboard Web URLs to their HTTPS subdomains">
+                  <svg class="icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                  </svg>
+                  <span>Sync ZimaOS URLs</span>
+                </button>
+                <button type="button" class="btn btn-primary" id="btn-add-route">
+                  <svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14"/>
+                  </svg>
+                  <span>Add Custom Route</span>
+                </button>
+              </div>
             </div>
 
             <article class="card table-card">
@@ -594,6 +603,14 @@
                       </span>
                       <input type="checkbox" switch role="switch" id="cfg-sync-zimaos" name="sync_zimaos_ssl">
                     </label>
+
+                    <label class="switch-row" for="cfg-sync-app-urls">
+                      <span class="switch-copy">
+                        <strong>Auto-sync ZimaOS App Dashboard URLs</strong>
+                        <span class="field-hint">Automatically updates each app's Web URL in ZimaOS Dashboard to its HTTPS subdomain (original local URLs are backed up and restorable anytime).</span>
+                      </span>
+                      <input type="checkbox" switch role="switch" id="cfg-sync-app-urls" name="sync_app_urls">
+                    </label>
                   </div>
 
                   <div class="field">
@@ -745,6 +762,14 @@
               <input type="checkbox" switch role="switch" id="route-websocket" name="websocket" checked>
             </label>
 
+            <label class="switch-row" for="route-sync-zimaos-url" id="route-sync-url-row">
+              <span class="switch-copy">
+                <strong>Sync ZimaOS Dashboard Web URL</strong>
+                <span class="field-hint">Automatically points this app's ZimaOS Dashboard icon to this HTTPS subdomain. Turn off to manage its Web URL manually in ZimaOS.</span>
+              </span>
+              <input type="checkbox" switch role="switch" id="route-sync-zimaos-url" name="sync_zimaos_url" checked>
+            </label>
+
             <label class="switch-row" for="route-auth-enabled">
               <span class="switch-copy">
                 <strong>HTTP Basic Auth Password</strong>
@@ -792,6 +817,7 @@
         </div>
 
         <footer class="dialog-footer">
+          <button type="button" class="btn btn-danger-ghost" id="btn-restore-route-url" hidden style="margin-right:auto;">Restore Local URL</button>
           <button type="button" class="btn btn-secondary" id="btn-cancel-route-dialog">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btn-save-route">Save Route</button>
         </footer>

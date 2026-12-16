@@ -896,7 +896,7 @@
 
         const actionsHtml = app.already_routed
           ? `
-              <span class="badge badge-ok">HTTPS Active</span>
+              <span class="badge badge-ok">${app.zimaos_url_synced ? 'HTTPS + Dashboard Synced' : 'HTTPS Active'}</span>
               <button type="button" class="btn btn-sm btn-secondary" data-action="edit-route" data-route-id="${escapeHtml(app.route_id)}">Edit Route</button>
             `
           : `
@@ -946,6 +946,10 @@
           ? '<span class="badge badge-neutral" title="WebSockets enabled">WS</span>'
           : '';
 
+        const zimaUrlBadge = route.zimaos_url_synced
+          ? '<span class="badge badge-ok" title="ZimaOS Dashboard Web URL points to this HTTPS subdomain">Dashboard URL</span>'
+          : '';
+
         const safeUrl = route.url || computeHttpsUrl(route.fqdn, 443);
 
         return `
@@ -965,7 +969,7 @@
             </td>
             <td data-label="Upstream" class="mono">${escapeHtml(route.target_scheme || 'http')}://${escapeHtml(route.target)}</td>
             <td data-label="Access & Security">
-              <div class="route-badges">${accessBadge}${authBadge}${wsBadge}</div>
+              <div class="route-badges">${accessBadge}${authBadge}${wsBadge}${zimaUrlBadge}</div>
             </td>
             <td data-label="Enabled">
               <input
@@ -1065,6 +1069,7 @@
     $('cfg-https-port').value = proxy.https_port ?? 443;
 
     $('cfg-sync-zimaos').checked = Boolean(sync.sync_zimaos_ssl);
+    $('cfg-sync-app-urls').checked = sync.sync_app_urls !== undefined ? Boolean(sync.sync_app_urls) : true;
     $('cfg-zimaos-port').value = sync.zimaos_ssl_port ?? 8443;
 
     updateProviderHints();
@@ -1383,6 +1388,12 @@
     $('route-enabled').checked = data && data.enabled !== undefined ? Boolean(data.enabled) : true;
     $('route-lan-only').checked = Boolean(data && data.lan_only);
     $('route-websocket').checked = data && data.websocket !== undefined ? Boolean(data.websocket) : true;
+    const routeAppId = data && data.app_id ? data.app_id : '';
+    const isDockerApp = Boolean(routeAppId && routeAppId !== 'zimaos-dashboard');
+    $('route-sync-url-row').hidden = !isDockerApp;
+    $('route-sync-zimaos-url').checked =
+      data && data.sync_zimaos_url !== undefined ? Boolean(data.sync_zimaos_url) : true;
+    $('btn-restore-route-url').hidden = !(isEdit && isDockerApp && data && data.zimaos_url_synced);
     $('route-auth-enabled').checked = Boolean(data && data.basic_auth_enabled);
     $('route-auth-user').value = data && data.basic_auth_user ? data.basic_auth_user : '';
     $('route-auth-password').value = '';
@@ -1420,6 +1431,7 @@
           websocket: true,
           basic_auth_enabled: false,
           app_id: app.app_id,
+          sync_zimaos_url: true,
         },
       });
       showToast(`HTTPS enabled for ${app.name} (${created.url || created.fqdn}).`, 'success');
@@ -1479,6 +1491,7 @@
       enabled,
       lan_only: lanOnly,
       websocket,
+      sync_zimaos_url: $('route-sync-zimaos-url').checked,
       basic_auth_enabled: authEnabled,
       basic_auth_user: authUser,
       app_id: appId,
@@ -1562,6 +1575,49 @@
     }
   }
 
+  async function handleSyncAppUrls() {
+    const btn = $('btn-sync-app-urls');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/apps/sync-urls', { method: 'POST' });
+      const count = Array.isArray(res && res.synced) ? res.synced.length : 0;
+      const errCount = Array.isArray(res && res.errors) ? res.errors.length : 0;
+      if (errCount === 0) {
+        showToast(`Synced ZimaOS Dashboard Web URLs for ${count} app${count === 1 ? '' : 's'}.`, 'success');
+      } else {
+        const firstErr = res.errors[0] && res.errors[0].error ? res.errors[0].error : 'Check Activity Logs';
+        showToast(`Synced ${count} app(s) with ${errCount} error(s): ${firstErr}`, 'warning', 7000);
+      }
+      await refreshAll({ silent: true });
+    } catch (err) {
+      showToast(`Failed to sync ZimaOS Dashboard URLs: ${err.message}`, 'error', 7000);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleRestoreRouteUrl() {
+    const appId = $('route-app-id').value.trim();
+    if (!appId) return;
+    const btn = $('btn-restore-route-url');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/apps/${encodeURIComponent(appId)}/restore-url`, { method: 'POST' });
+      if (res && res.ok) {
+        $('route-sync-zimaos-url').checked = false;
+        showToast(res.message || `Restored local ZimaOS Web URL for ${appId}.`, 'info');
+        await closeDialogAnimated($('route-dialog'), 'restored');
+        await refreshAll({ silent: true });
+      } else {
+        showToast(`Restore failed: ${(res && res.error) || 'Unknown error'}`, 'error');
+      }
+    } catch (err) {
+      showToast(`Restore failed: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   /* ========================================================================
      Settings Save, Discard & Token Clear
      ======================================================================== */
@@ -1611,6 +1667,7 @@
       },
       sync: {
         sync_zimaos_ssl: $('cfg-sync-zimaos').checked,
+        sync_app_urls: $('cfg-sync-app-urls').checked,
         zimaos_ssl_port: Number.isFinite(zimaosPort) ? zimaosPort : 8443,
       },
     };
@@ -1753,6 +1810,8 @@
     });
 
     // Routes table actions
+    $('btn-sync-app-urls').addEventListener('click', handleSyncAppUrls);
+    $('btn-restore-route-url').addEventListener('click', handleRestoreRouteUrl);
     $('btn-add-route').addEventListener('click', () => openRouteDialog(null, false));
     $('routes-tbody').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-action]');

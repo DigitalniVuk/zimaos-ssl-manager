@@ -38,6 +38,7 @@ class AcmeUpdatePayload(BaseModel):
 class SyncUpdatePayload(BaseModel):
     sync_zimaos_ssl: bool | None = None
     zimaos_ssl_port: int | None = None
+    sync_app_urls: bool | None = None
 
 
 class ProxyUpdatePayload(BaseModel):
@@ -76,6 +77,7 @@ class RouteCreatePayload(BaseModel):
     basic_auth_user: str = ""
     basic_auth_password: str | None = None
     app_id: str | None = None
+    sync_zimaos_url: bool = True
 
 
 class RouteUpdatePayload(BaseModel):
@@ -91,6 +93,7 @@ class RouteUpdatePayload(BaseModel):
     basic_auth_password: str | None = None
     clear_password: bool | None = None
     app_id: str | None = None
+    sync_zimaos_url: bool | None = None
 
 
 def create_app(
@@ -220,6 +223,14 @@ def create_app(
     @application.get("/api/apps/discover")
     async def get_discovered_apps() -> list[dict[str, Any]]:
         return await manager.discover_apps()
+
+    @application.post("/api/apps/sync-urls")
+    async def post_sync_app_urls() -> dict[str, Any]:
+        return manager.sync_all_app_urls()
+
+    @application.post("/api/apps/{app_id}/restore-url")
+    async def post_restore_app_url(app_id: str) -> dict[str, Any]:
+        return manager.restore_app_url(app_id)
 
     @application.post("/api/proxy/reload")
     async def post_proxy_reload() -> dict[str, Any]:

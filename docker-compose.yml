@@ -23,7 +23,6 @@ services:
       - type: bind
         source: /var/lib/casaos/apps
         target: /host/zimaos-apps
-        read_only: true
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
@@ -57,7 +56,7 @@ services:
             en_US: Container mount point for ZimaOS system SSL directory (/var/lib/casaos/ssl)
         - container: ZIMAOS_APPS_DIR
           description:
-            en_US: Read-only mount of installed ZimaOS app definitions for 1-click HTTPS discovery
+            en_US: Mount of installed ZimaOS app definitions for 1-click discovery and Dashboard Web URL sync
         - container: APP_PORT
           description:
             en_US: Web UI and REST API HTTP listening port
@@ -83,7 +82,7 @@ services:
             en_US: ZimaOS host SSL directory for automatic system-wide certificate sync
         - container: /host/zimaos-apps
           description:
-            en_US: Read-only ZimaOS apps directory for 1-click HTTPS route auto-discovery
+            en_US: ZimaOS apps directory for 1-click discovery and optional automatic Dashboard HTTPS Web URL sync
         - container: /var/run/docker.sock
           description:
             en_US: Read-only Docker socket for live container and port auto-discovery

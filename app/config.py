@@ -291,10 +291,11 @@ class AcmeConfig(BaseModel):
 
 
 class SyncConfig(BaseModel):
-    """ZimaOS host SSL certificate synchronization settings."""
+    """ZimaOS host SSL certificate and Dashboard Web URL synchronization settings."""
 
     sync_zimaos_ssl: bool = True
     zimaos_ssl_port: int = Field(default=8443, ge=1, le=65535)
+    sync_app_urls: bool = True
 
 
 class ProxyConfig(BaseModel):
@@ -321,6 +322,7 @@ class ProxyRoute(BaseModel):
     basic_auth_user: str = ""
     basic_auth_hash: str = ""
     app_id: str | None = None
+    sync_zimaos_url: bool = True
 
     @field_validator("target")
     @classmethod
@@ -392,6 +394,7 @@ def route_to_public_dict(
         "basic_auth_user": route.basic_auth_user,
         "has_password": bool(route.basic_auth_hash),
         "app_id": route.app_id,
+        "sync_zimaos_url": route.sync_zimaos_url,
     }
 
 

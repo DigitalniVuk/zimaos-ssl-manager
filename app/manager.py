@@ -34,7 +34,11 @@ from app.version import APP_VERSION, GIT_SHA
 from app.zimaos_sync import (
     ZIMAOS_FULLCHAIN_NAME,
     ZIMAOS_PRIVKEY_NAME,
+    get_app_web_url_info,
     get_zimaos_cert_status,
+    restore_app_web_url,
+    sync_all_app_urls,
+    sync_app_web_url,
     sync_certs_to_zimaos,
 )
 
@@ -343,6 +347,17 @@ class SSLManager:
                     caddy_reloaded, caddy_err = await self.caddy_manager.apply_caddy_config(
                         self.config
                     )
+                    if self.config.sync.sync_app_urls:
+                        url_res = sync_all_app_urls(
+                            self.config, config_dir=self._config_dir
+                        )
+                        synced_count = sum(1 for item in url_res["synced"] if item.get("updated"))
+                        if synced_count:
+                            self._log(
+                                f"Synced ZimaOS Dashboard HTTPS Web URLs for {synced_count} app(s).",
+                                level="success",
+                                category="sync",
+                            )
                     if caddy_reloaded:
                         self._log(
                             f"Certificate issued ({env_label}) and Caddy proxy reloaded.",
@@ -465,14 +480,64 @@ class SSLManager:
         payload["zimaos_cert"] = zimaos_cert.model_dump() if zimaos_cert else None
         return payload
 
+    def _decorate_route(self, route: ProxyRoute) -> dict[str, Any]:
+        """Serialize route with live ZimaOS Dashboard Web URL sync status."""
+        data = route_to_public_dict(
+            route, self.config.acme.domain, self.config.proxy.https_port
+        )
+        synced = False
+        if route.app_id:
+            info = get_app_web_url_info(route.app_id)
+            if info:
+                synced = (
+                    info.get("scheme") == "https"
+                    and info.get("hostname", "").lower() == data["fqdn"].lower()
+                )
+        data["zimaos_url_synced"] = synced
+        return data
+
+    def _sync_single_route_app_url(
+        self, route: ProxyRoute, *, restore: bool = False
+    ) -> None:
+        """Best-effort sync or restore of a single route's ZimaOS Dashboard Web URL."""
+        if not route.app_id:
+            return
+        if restore:
+            fallback_port: int | None = None
+            if ":" in route.target:
+                try:
+                    fallback_port = int(route.target.rsplit(":", 1)[1])
+                except ValueError:
+                    fallback_port = None
+            res = restore_app_web_url(
+                route.app_id,
+                fallback_port=fallback_port,
+                config_dir=self._config_dir,
+            )
+            if res.ok and res.restored:
+                self._log(res.message, level="info", category="sync")
+            elif not res.ok and res.error:
+                self._log(res.error, level="warning", category="sync")
+            return
+
+        if not self.config.sync.sync_app_urls or not route.sync_zimaos_url or not route.enabled:
+            return
+
+        fqdn = compute_fqdn(route.subdomain, self.config.acme.domain)
+        res = sync_app_web_url(
+            route.app_id,
+            fqdn,
+            https_port=self.config.proxy.https_port,
+            config_dir=self._config_dir,
+        )
+        if res.ok and res.updated:
+            self._log(res.message, level="success", category="sync")
+        elif not res.ok and res.error:
+            self._log(res.error, level="warning", category="sync")
+
     def list_routes(self) -> list[dict[str, Any]]:
         """Return all configured proxy routes in public API format."""
-        return [
-            route_to_public_dict(
-                route, self.config.acme.domain, self.config.proxy.https_port
-            )
-            for route in self.config.routes
-        ]
+        return [self._decorate_route(route) for route in self.config.routes]
 
     def _generate_unique_route_id(self, preferred: str) -> str:
         existing_ids = {r.id for r in self.config.routes}
@@ -544,20 +609,22 @@ class SSLManager:
             basic_auth_user=basic_auth_user,
             basic_auth_hash=basic_auth_hash,
             app_id=payload.get("app_id"),
+            sync_zimaos_url=bool(payload.get("sync_zimaos_url", True)),
         )
 
         self.config.routes.append(route)
         self.config_store.save(self.config)
         ok, err = await self.caddy_manager.apply_caddy_config(self.config)
+        if route.enabled and route.sync_zimaos_url and self.config.sync.sync_app_urls:
+            if self.acme_manager.get_active_cert(self.config.acme.domain) is not None:
+                self._sync_single_route_app_url(route, restore=False)
         self._log(
             f"Created route '{route.name}' ({new_fqdn} -> {route.target_scheme}://{route.target})."
             + (f" Caddy reload warning: {err}" if not ok and err else ""),
             level="success" if ok else "warning",
             category="caddy",
         )
-        return route_to_public_dict(
-            route, self.config.acme.domain, self.config.proxy.https_port
-        )
+        return self._decorate_route(route)
 
     async def update_route(
         self, route_id: str, payload: dict[str, Any]
@@ -669,20 +736,29 @@ class SSLManager:
                 if "app_id" in payload
                 else current.app_id
             ),
+            sync_zimaos_url=(
+                bool(payload["sync_zimaos_url"])
+                if payload.get("sync_zimaos_url") is not None
+                else current.sync_zimaos_url
+            ),
         )
 
         self.config.routes[idx] = updated
         self.config_store.save(self.config)
         ok, err = await self.caddy_manager.apply_caddy_config(self.config)
+        if self.config.sync.sync_app_urls and updated.app_id:
+            if updated.enabled and updated.sync_zimaos_url:
+                if self.acme_manager.get_active_cert(self.config.acme.domain) is not None:
+                    self._sync_single_route_app_url(updated, restore=False)
+            elif not updated.enabled and current.enabled and current.sync_zimaos_url:
+                self._sync_single_route_app_url(updated, restore=True)
         self._log(
             f"Updated route '{updated.name}' ({new_fqdn} -> {updated.target_scheme}://{updated.target})."
             + (f" Caddy reload warning: {err}" if not ok and err else ""),
             level="success" if ok else "warning",
             category="caddy",
         )
-        return route_to_public_dict(
-            updated, self.config.acme.domain, self.config.proxy.https_port
-        )
+        return self._decorate_route(updated)
 
     async def delete_route(self, route_id: str) -> dict[str, Any]:
         """Delete a proxy route by ID, persist config, and reload Caddy."""
@@ -695,6 +771,8 @@ class SSLManager:
         removed = self.config.routes.pop(idx)
         self.config_store.save(self.config)
         ok, err = await self.caddy_manager.apply_caddy_config(self.config)
+        if removed.app_id and removed.sync_zimaos_url and self.config.sync.sync_app_urls:
+            self._sync_single_route_app_url(removed, restore=True)
         self._log(
             f"Deleted route '{removed.name}' (id={route_id})."
             + (f" Caddy reload warning: {err}" if not ok and err else ""),
@@ -702,6 +780,46 @@ class SSLManager:
             category="caddy",
         )
         return {"ok": True, "deleted": route_id}
+
+    def sync_all_app_urls(self) -> dict[str, Any]:
+        """Sync all enabled app routes to ZimaOS Dashboard Web URLs immediately."""
+        res = sync_all_app_urls(self.config, config_dir=self._config_dir)
+        synced_count = len(res["synced"])
+        err_count = len(res["errors"])
+        if err_count == 0:
+            self._log(
+                f"Synced ZimaOS Dashboard Web URLs for {synced_count} app(s).",
+                level="success",
+                category="sync",
+            )
+        else:
+            self._log(
+                f"Synced {synced_count} app Web URL(s) with {err_count} error(s).",
+                level="warning",
+                category="sync",
+                details="; ".join(e.get("error") or "" for e in res["errors"]),
+            )
+        return res
+
+    def restore_app_url(self, app_id: str) -> dict[str, Any]:
+        """Restore a single ZimaOS app's original local IP Dashboard Web URL."""
+        matched = next((r for r in self.config.routes if r.app_id == app_id), None)
+        fallback_port: int | None = None
+        if matched and ":" in matched.target:
+            try:
+                fallback_port = int(matched.target.rsplit(":", 1)[1])
+            except ValueError:
+                fallback_port = None
+        res = restore_app_web_url(
+            app_id,
+            fallback_port=fallback_port,
+            config_dir=self._config_dir,
+        )
+        if res.ok:
+            self._log(res.message, level="info", category="sync")
+        else:
+            self._log(res.error or f"Failed to restore Web URL for '{app_id}'.", level="error", category="sync")
+        return res.model_dump()
 
     async def reload_proxy(self) -> dict[str, Any]:
         """Explicitly regenerate Caddy JSON and reload the reverse proxy."""

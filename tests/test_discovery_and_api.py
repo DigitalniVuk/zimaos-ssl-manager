@@ -414,3 +414,85 @@ def test_certs_issue_sync_reload_and_logs_endpoints(
     assert del_logs.status_code == 200
     assert del_logs.json() == {"ok": True}
     assert test_client.get("/api/logs").json() == []
+
+
+def test_zimaos_app_web_url_auto_sync_discovery_and_restore(
+    test_client: TestClient,
+    isolated_env: dict[str, Any],
+    cert_factory: Callable[..., tuple[bytes, bytes]],
+) -> None:
+    """Creating/syncing an app route updates ZimaOS x-casaos Web URL without breaking discovery, and restores on disable/delete/restore."""
+    from app.acme_manager import export_live_certs
+    from app.zimaos_sync import get_app_web_url_info
+
+    domain = "peric-net.duckdns.org"
+    cert_pem, key_pem = cert_factory(
+        domain=domain, wildcard=True, staging=False, valid_days=89, include_chain=True
+    )
+    export_live_certs(domain, cert_pem, key_pem, certs_dir=isolated_env["certs_dir"])
+
+    # Create route for Dispatcharr (app_id='dispatcharr') -> auto-syncs ZimaOS Dashboard Web URL.
+    create_resp = test_client.post(
+        "/api/routes",
+        json={
+            "name": "Dispatcharr",
+            "subdomain": "dispatcharr",
+            "target": "127.0.0.1:9191",
+            "enabled": True,
+            "app_id": "dispatcharr",
+            "sync_zimaos_url": True,
+        },
+    )
+    assert create_resp.status_code == 200
+    created = create_resp.json()
+    assert created["zimaos_url_synced"] is True
+
+    # Verify /host/zimaos-apps/dispatcharr/docker-compose.yml x-casaos updated live.
+    info = get_app_web_url_info("dispatcharr", apps_dir=isolated_env["zimaos_apps_dir"])
+    assert info is not None
+    assert info["scheme"] == "https"
+    assert info["hostname"] == "dispatcharr.peric-net.duckdns.org"
+    assert info["port_map"] == "443"
+
+    # Discovery MUST still detect the true container port (9191), NOT 443!
+    apps = test_client.get("/api/apps/discover").json()
+    disp = next(a for a in apps if a["app_id"] == "dispatcharr")
+    assert disp["port"] == 9191
+    assert disp["target"] == "127.0.0.1:9191"
+    assert disp["zimaos_url_synced"] is True
+
+    # Explicit POST /api/apps/sync-urls succeeds cleanly.
+    sync_all = test_client.post("/api/apps/sync-urls")
+    assert sync_all.status_code == 200
+    assert sync_all.json()["ok"] is True
+
+    # Explicit POST /api/apps/dispatcharr/restore-url restores original local http:9191 URL.
+    rest_resp = test_client.post("/api/apps/dispatcharr/restore-url")
+    assert rest_resp.status_code == 200
+    assert rest_resp.json()["ok"] is True
+    assert rest_resp.json()["restored"] is True
+    restored_info = get_app_web_url_info("dispatcharr", apps_dir=isolated_env["zimaos_apps_dir"])
+    assert restored_info is not None
+    assert restored_info["scheme"] == "http"
+    assert restored_info["hostname"] == ""
+    assert restored_info["port_map"] == "9191"
+
+    # Re-enabling/updating subdomain re-syncs to new subdomain, then disabling restores local URL.
+    upd_resp = test_client.put(
+        f"/api/routes/{created['id']}",
+        json={"subdomain": "tv", "enabled": True, "sync_zimaos_url": True},
+    )
+    assert upd_resp.status_code == 200
+    assert upd_resp.json()["zimaos_url_synced"] is True
+    assert (
+        get_app_web_url_info("dispatcharr", apps_dir=isolated_env["zimaos_apps_dir"])["hostname"]
+        == "tv.peric-net.duckdns.org"
+    )
+
+    dis_resp = test_client.put(f"/api/routes/{created['id']}", json={"enabled": False})
+    assert dis_resp.status_code == 200
+    assert dis_resp.json()["zimaos_url_synced"] is False
+    after_disable = get_app_web_url_info("dispatcharr", apps_dir=isolated_env["zimaos_apps_dir"])
+    assert after_disable["scheme"] == "http"
+    assert after_disable["hostname"] == ""
+    assert after_disable["port_map"] == "9191"

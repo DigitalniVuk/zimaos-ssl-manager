@@ -95,7 +95,7 @@ def test_compose_service_configuration(compose_path: Path) -> None:
     assert volumes["/host/zimaos-ssl"]["read_only"] is False
 
     assert volumes["/host/zimaos-apps"]["source"] == "/var/lib/casaos/apps"
-    assert volumes["/host/zimaos-apps"]["read_only"] is True
+    assert volumes["/host/zimaos-apps"]["read_only"] is False
 
     assert volumes["/var/run/docker.sock"]["source"] == "/var/run/docker.sock"
     assert volumes["/var/run/docker.sock"]["read_only"] is True

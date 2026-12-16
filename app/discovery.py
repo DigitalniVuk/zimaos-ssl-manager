@@ -12,12 +12,14 @@ import yaml
 
 from app.config import (
     AppConfig,
+    compute_fqdn,
     get_app_port,
     get_docker_socket,
     get_zimaos_apps_dir,
     sanitize_target,
     slugify_id,
 )
+from app.zimaos_sync import get_app_web_url_info
 
 logger = logging.getLogger(__name__)
 
@@ -85,20 +87,36 @@ def _parse_port_int(value: Any) -> int | None:
 
 
 def _extract_port_from_compose(compose: dict[str, Any]) -> tuple[int | None, str]:
-    """Extract primary web port and scheme from a ZimaOS/CasaOS docker-compose dict."""
+    """Extract primary backend web port and scheme from a ZimaOS/CasaOS docker-compose dict.
+
+    When x-casaos.hostname is set or x-casaos.port_map points to the reverse proxy port
+    (80/443), prefer the actual container published port so upstream routing stays intact.
+    """
     root_casaos = compose.get("x-casaos")
     scheme = "http"
+    casaos_port: int | None = None
+    casaos_has_custom_host = False
     if isinstance(root_casaos, dict):
         raw_scheme = str(root_casaos.get("scheme") or "http").strip().lower()
         if raw_scheme in {"http", "https"}:
             scheme = raw_scheme
-        port = _parse_port_int(root_casaos.get("port_map"))
-        if port is not None:
-            return port, scheme
+        casaos_port = _parse_port_int(root_casaos.get("port_map"))
+        casaos_has_custom_host = bool(str(root_casaos.get("hostname") or "").strip())
+
+    # If x-casaos already points to a reverse proxy hostname or 443/80, inspect container ports first
+    use_casaos_first = (
+        casaos_port is not None
+        and not casaos_has_custom_host
+        and casaos_port not in {80, 443}
+    )
+    if use_casaos_first:
+        return casaos_port, scheme
+
+    backend_scheme = "http" if casaos_has_custom_host else scheme
 
     services = compose.get("services")
     if not isinstance(services, dict):
-        return None, scheme
+        return casaos_port, backend_scheme
 
     main_svc_name = None
     if isinstance(root_casaos, dict) and isinstance(root_casaos.get("main"), str):
@@ -121,7 +139,7 @@ def _extract_port_from_compose(compose: dict[str, Any]) -> tuple[int | None, str
                         continue
                     pub = _parse_port_int(entry.get("published") or entry.get("target"))
                     if pub is not None and pub not in _NON_WEB_PORTS:
-                        return pub, scheme
+                        return pub, backend_scheme
                 elif isinstance(entry, str):
                     cleaned = entry.strip()
                     if cleaned.lower().endswith("/udp"):
@@ -135,14 +153,14 @@ def _extract_port_from_compose(compose: dict[str, Any]) -> tuple[int | None, str
                     else:
                         pub = _parse_port_int(parts[0])
                     if pub is not None and pub not in _NON_WEB_PORTS:
-                        return pub, scheme
+                        return pub, backend_scheme
 
         env = svc.get("environment")
         if isinstance(env, dict):
             for key in ("APP_PORT", "PORT", "WEB_PORT"):
                 port = _parse_port_int(env.get(key))
                 if port is not None and port not in _NON_WEB_PORTS:
-                    return port, scheme
+                    return port, backend_scheme
         elif isinstance(env, list):
             for item in env:
                 if isinstance(item, str) and "=" in item:
@@ -150,9 +168,9 @@ def _extract_port_from_compose(compose: dict[str, Any]) -> tuple[int | None, str
                     if k.strip() in {"APP_PORT", "PORT", "WEB_PORT"}:
                         port = _parse_port_int(v)
                         if port is not None and port not in _NON_WEB_PORTS:
-                            return port, scheme
+                            return port, backend_scheme
 
-    return None, scheme
+    return casaos_port, backend_scheme
 
 
 def _extract_title_from_compose(compose: dict[str, Any], fallback_id: str) -> str:
@@ -396,6 +414,17 @@ async def discover_apps(
     results: list[dict[str, Any]] = []
     for item in builtins + other_apps:
         routed, route_id = _match_route(item, cfg)
+        zima_url_info = get_app_web_url_info(item["app_id"], apps_dir=resolved_apps_dir)
+        zimaos_hostname = zima_url_info["hostname"] if zima_url_info else ""
+        zimaos_url_synced = False
+        if cfg and route_id and zima_url_info:
+            matched = next((r for r in cfg.routes if r.id == route_id), None)
+            if matched:
+                expected_fqdn = compute_fqdn(matched.subdomain, cfg.acme.domain)
+                zimaos_url_synced = (
+                    zima_url_info.get("scheme") == "https"
+                    and zima_url_info.get("hostname", "").lower() == expected_fqdn.lower()
+                )
         results.append(
             {
                 "app_id": item["app_id"],
@@ -407,6 +436,8 @@ async def discover_apps(
                 "status": item["status"],
                 "already_routed": routed,
                 "route_id": route_id,
+                "zimaos_hostname": zimaos_hostname,
+                "zimaos_url_synced": zimaos_url_synced,
             }
         )
 
